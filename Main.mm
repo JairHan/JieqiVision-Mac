@@ -120,7 +120,7 @@ typedef void (^Reply)(id,NSString *);
 }
 -(void)about:(id)sender {
     NSAlert *a=[NSAlert new];a.messageText=@"JieqiBox · 揭棋识别";
-    a.informativeText=@"本地集成版 1.3.0  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n引擎  PikaJieQi（经典评估）\n\n仅在手动开启自动走棋后点击选中的投屏窗口。⌃⌥. 可紧急停止。";
+    a.informativeText=@"本地集成版 1.3.1  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n引擎  PikaJieQi（经典评估）\n\n仅在手动开启自动走棋后点击选中的投屏窗口。⌃⌥. 可紧急停止。";
     [a runModal];
 }
 -(void)original:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/Applications/JieqiBox.app"]]; }
@@ -282,6 +282,29 @@ typedef void (^Reply)(id,NSString *);
     if(latest)CGImageRelease(latest);
     latest=image;changed=YES;repeats=1;
 }
+// 静止窗口可能不再送帧。连续识别失败后，仅向已选窗口补取一帧并绕过旧缓存。
+-(void)retryScan {
+    if(!stream || paused || !latest || !mirrorFilter || !mirrorConfig)return;
+    int token=version.load();
+    CGImageRef previous=CGImageRetain(latest);
+    [SCScreenshotManager captureImageWithFilter:mirrorFilter configuration:mirrorConfig completionHandler:^(CGImageRef img,NSError *err){
+        CGImageRef fresh=img && !err ? CGImageRetain(img) : nullptr;
+        asyncMain(^{
+            // 如果共享流已更新，优先使用更新的画面。换窗口、暂停或框选后丢弃迟到的回调。
+            if(token==self->version.load() && self->stream && !self->paused && self->latest){
+                if(fresh && previous==self->latest){
+                    CGImageRelease(self->latest);
+                    self->latest=CGImageRetain(fresh);
+                }
+                ++self->version;
+                self->changed=YES;self->repeats=1;
+                [self scan];
+            }
+            if(fresh)CGImageRelease(fresh);
+            CGImageRelease(previous);
+        });
+    }];
+}
 -(void)scan {
     if(paused || busy || !latest || (!changed && repeats<=0))return;
     if(!changed)--repeats;
@@ -375,6 +398,7 @@ typedef void (^Reply)(id,NSString *);
     else if([op isEqual:@"photo"])[self openImage:nil];
     else if([op isEqual:@"clip"])[self pasteImage:nil];
     else if([op isEqual:@"end"])[self endScan:nil];
+    else if([op isEqual:@"retry"])[self retryScan];
     else if([op isEqual:@"pause"]){
         [self cancelMove:@"已暂停自动走棋"];
         paused=[a[@"value"] boolValue];++version;

@@ -197,13 +197,18 @@ let prior = '',
   pending = null,
   startAt = null,
   wasPaused = false,
-  rejects = 0
-let waitingSince = 0
+  rejecting = false
+let retrySent = false
+let lastIssue = ''
+let reviewKey = ''
 let transientTimer = 0
 function cancelWait() {
+  rejecting = false
   clearTimeout(transientTimer)
   transientTimer = 0
-  waitingSince = 0
+  retrySent = false
+  lastIssue = ''
+  reviewKey = ''
 }
 const host = window
 let stableKey = ''
@@ -229,7 +234,7 @@ const {
   preview,
   analyse,
   sameFrame: () =>
-    !rejects &&
+    !rejecting &&
     !pending &&
     !!state.value &&
     stableKey === state.value.board + ':' + state.value.flipped,
@@ -239,7 +244,7 @@ function note(msg, bad = false) {
   warn.value = bad
   if (bad && (armed.value || arming.value))
     off('画面或局面不确定，已关闭自动走棋')
-  canAccept.value = !!pending || !!state.value?.uncertain
+  canAccept.value = !rejecting && (!!pending || !!state.value?.uncertain)
 }
 async function action(cmd) {
   try {
@@ -313,6 +318,11 @@ function describe() {
   const p = state.value
   if (!p) return
   if (p.lifted) note('选子高亮，等待落稳后复核', true)
+  else if (p.review && p.uncertain)
+    note(
+      '通用识别已给出候选，请核对' + p.review + '，确认后点「接受当前局面」',
+      true,
+    )
   else if (p.uncertain)
     note('有 ' + p.uncertain + ' 枚棋子字形不清，请放大或重新框选', true)
   else if (!turn.value)
@@ -444,60 +454,84 @@ function sendSample(frame, p, reason, details = []) {
 function markMiss() {
   if (lastSample.value) native('sample', { ...lastSample.value, manual: true })
 }
+// 一次连续失败只补取一帧。计时独立于视频流，静止窗口没有下一帧时也能提示具体原因。
+function waitForBoard(frame, issue, candidate = '') {
+  const live = mode.value === 'live'
+  const transient =
+    live && (/等待|正在移动|偏离起始格/.test(issue) || frame.jj?.solid >= 5)
+  sendSample(frame, null, transient ? '动画或遮挡' : '识别失败', [issue])
+  prior = ''
+  stableKey = ''
+  pending = null
+  canAccept.value = false
+  if (!live || frame.covered) {
+    cancelWait()
+    rejecting = true
+    if (!warn.value || message.value !== issue) {
+      halt()
+      note(issue, true)
+    }
+    return
+  }
+  rejecting = true
+  reviewKey = candidate
+  lastIssue = issue
+  if (retrySent) {
+    if (message.value !== issue) note(issue, true)
+    return
+  }
+  if (transientTimer) return
+  if (!state.value) note('正在复核棋盘…')
+  // 第一帧异常立即阻断点击。给短暂翻子动画留出时间，避免反复中断分析。
+  transientTimer = window.setTimeout(() => {
+    transientTimer = 0
+    if (!rejecting || paused.value || preview.value || mode.value !== 'live')
+      return
+    retrySent = true
+    halt()
+    note(lastIssue, true)
+    native('retry').catch(() => {
+      if (retrySent) note('无法刷新画面，请重新选择窗口', true)
+    })
+  }, 1400)
+}
+
 function update(frame) {
   if (!mode.value || paused.value || preview.value) return
   let p
   try {
     p = decode(frame)
   } catch (e) {
-    const transient =
-      mode.value === 'live' &&
-      (/等待|正在移动|偏离起始格/.test(e.message) || frame.jj?.solid >= 5)
-    sendSample(frame, null, transient ? '动画或遮挡' : '识别失败', [e.message])
-    prior = ''
-    stableKey = ''
-    pending = null
-    ++rejects
-    if (frame.covered) {
-      cancelWait()
-      if (rejects === 1 || message.value !== e.message) {
-        halt()
-        note(e.message, true)
-      }
-      return
-    }
-    if (transient && state.value && !warn.value) {
-      // 第一个模糊帧立即阻断点击，但短暂的翻子、将军动画无需重置局面和分析。
-      if (!waitingSince) {
-        waitingSince = Date.now()
-        transientTimer = window.setTimeout(() => {
-          if (rejects && !paused.value && mode.value === 'live') {
-            halt()
-            note('等待画面恢复，保留上一局面', true)
-          }
-        }, 1400)
-      }
-      return
-    }
-    if (
-      mode.value === 'image' ||
-      rejects === 2 ||
-      (rejects > 2 && !warn.value)
-    ) {
-      halt()
-      note(e.message, true)
-    }
+    waitForBoard(frame, e.message)
     return
+  }
+  const key = p.board + ':' + p.flipped
+  if (p.review && mode.value === 'live') {
+    // 辅助模型只提供人工核对的候选。动效期间一闪而过的结果不进入对局。
+    const candidate = key + ':' + p.review
+    const same =
+      state.value?.board === p.board && state.value.flipped === p.flipped
+    if (
+      !(same && state.value.review === p.review) &&
+      !(pending?.board === p.board && pending.review === p.review) &&
+      (candidate !== reviewKey || !retrySent)
+    ) {
+      waitForBoard(frame, p.review + '字形不清，正在重新取图', candidate)
+      return
+    }
+    if (same && state.value.review !== p.review) {
+      state.value = p
+      halt()
+      describe()
+    }
+    prior = key
   }
   // 短暂抬起的棋子只作为候选，不让它覆盖已经稳定的同一棋盘。
   if (p.lifted && mode.value === 'live' && state.value?.board === p.board) {
-    stableKey = ''
-    prior = ''
-    sendSample(frame, p, '动画或遮挡', ['棋子浮起'])
+    waitForBoard(frame, '棋子仍处于选中状态，请取消选中或完成走棋')
     return
   }
   cancelWait()
-  rejects = 0
   const diffs = state.value
     ? p.cells.filter((c, i) => state.value.cells[i] !== c).length
     : 0
@@ -514,7 +548,6 @@ function update(frame) {
             : '稳定局面'
   if (reason !== '稳定局面' || prior === p.board + ':' + p.flipped)
     sendSample(frame, p, reason, p.flags || [])
-  const key = p.board + ':' + p.flipped
   if (p.uncertain && armed.value && p.board === state.value?.board)
     off('有棋子无法确认，已停止自动走棋')
   stableKey = p.uncertain ? '' : key
@@ -547,7 +580,7 @@ function update(frame) {
     state.value.count === p.count &&
     state.value.cells.filter((c, i) => p.cells[i] !== c).length === 1
   ) {
-    if (!warn.value) {
+    if (pending?.board !== p.board) {
       halt()
       pending = p
       note('单格有变化，已保留上一局面。请核对后接受或重新定位', true)
@@ -558,7 +591,7 @@ function update(frame) {
   if (
     state.value?.board === p.board &&
     state.value?.flipped === p.flipped &&
-    state.value.uncertain &&
+    (state.value.uncertain || state.value.manualReview) &&
     !p.uncertain
   ) {
     state.value = p
@@ -571,13 +604,13 @@ function update(frame) {
     if (
       pending ||
       (warn.value &&
-        turn.value &&
-        !state.value.uncertain &&
-        game.validationStatus.value === '正常')
+        (!turn.value ||
+          state.value.uncertain ||
+          game.validationStatus.value === '正常'))
     ) {
       pending = null
       describe()
-      analyse()
+      if (!warn.value) analyse()
     }
     return
   }
@@ -590,6 +623,7 @@ function status(e) {
   stableKey = ''
   off()
   if (e.state === 'warning') {
+    prior = ''
     halt()
     note(e.message, true)
     return
@@ -603,7 +637,6 @@ function status(e) {
   prior = ''
   pending = null
   turn.value = ''
-  rejects = 0
   emit('following', !!mode.value)
   note(e.message)
   host.__VISION_FOLLOWING__ = !!mode.value

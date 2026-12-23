@@ -68,7 +68,7 @@ struct Grid {
         }
     }
 };
-struct Cell {int id=-1;float match=0,lead=0,wood=0,red=0,shade=0; bool lifted=false;};
+struct Cell {int id=-1;float match=0,lead=0,wood=0,red=0,shade=0,contrast=0; bool lifted=false;};
 struct Raster{
     int w,h;
     std::vector<uint8_t> pixels;
@@ -81,17 +81,30 @@ struct Raster{
     }
     Cell score(double cx,double cy,double sx,double sy)const{
         Cell cell;
-        int gold=0,red=0,num=0,dark=0;
+        // 取格内绿通道 G 与红色分量 R-G 的协方差。红字和红圈越暗越偏红，
+        // 黑字和黑圈则越暗越接近灰色。比较格内变化能抵消投屏的整体色偏。
+        double sumG=0,sumRG=0,sumGG=0,sumGRG=0;
+        int gold=0,pale=0,red=0,num=0,dark=0;
         for(int j=-6;j<=6;j++)for(int i=-6;i<=6;i++){
             if(i*i+j*j>36)continue;
             int u=std::clamp(int(cx+i*sx/19.),0,w-1),v=std::clamp(int(cy+j*sy/19.),0,h-1);
             auto p=pixels.data()+4*(v*w+u);
             int R=p[0],G=p[1],B=p[2];
+            sumG+=G;sumRG+=R-G;sumGG+=G*G;sumGRG+=G*(R-G);
+            // 投屏降低饱和度后木纹偏灰，仍要求红黄底色、字形匹配和足够的覆盖率。
             gold+=(R-B>49&&R-G>12);
+            pale+=(R-B>35&&R-G>9);
             red+=(R-G>65&&G<132);
             dark+=G<80;num++;
         }
+        // 仅在淡黄色覆盖格心至少三成时采用宽松色域，避免暖色棋盘的线条被当成子。
+        if(pale>=num*.30)gold=pale;
         cell.wood=gold/float(num);cell.red=red/float(num);cell.shade=dark/float(num);
+        const double contrast=sumGG-sumG*sumG/num;
+        cell.contrast=sqrt(std::max(0.,contrast/num));
+        const double slope=(sumG*sumRG/num-sumGRG)/std::max(1.,contrast);
+        // 平坦区域没有足够的明暗差，不按微弱色差判断阵营。
+        const int side=(contrast>num*81 ? slope>.08 : cell.red>.085) ? 0 : 8;
         if(cell.wood<.115)return cell;
         // 在交点四周小范围寻找最佳中心，解决裁剪框抖动。取最高与第二高相关系数之差。
         float top[16]={};
@@ -106,7 +119,6 @@ struct Raster{
                 a[j*M+i]=r0+fy*(r1-r0);
             }
             if(normalize(a)<9)continue;
-            int side=(cell.red>.085)?0:8;
             for(int k=side;k<side+8;k++){
                 float dot=0;const auto &ref=centers()[k];
                 for(int n=0;n<N;n++)dot+=a[n]*ref[n];
@@ -155,7 +167,7 @@ inline NSDictionary *inspect(CGImageRef image,NSArray *boxes,CGRect bounds,CGPoi
                 }
             }
         }
-        [entries addObject:@[@(a.id),@(int(roundf(a.match*1000))),@(int(roundf(a.lead*1000))),@(int(roundf(a.wood*100))),@(int(roundf(a.red*100))),@(int(roundf(a.shade*100))),@(a.lifted)]];
+        [entries addObject:@[@(a.id),@(int(roundf(a.match*1000))),@(int(roundf(a.lead*1000))),@(int(roundf(a.wood*100))),@(int(roundf(a.red*100))),@(int(roundf(a.shade*100))),@(a.lifted),@(int(roundf(a.contrast)))]];
     }
     int solid=0,empty=0;
     for(NSArray *a in entries){

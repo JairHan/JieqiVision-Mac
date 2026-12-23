@@ -35,6 +35,10 @@ export function decode(frame) {
     frame.jj.squares.filter((s) => s[0] < 0).length >= 23
   )
     return decodeJJ(frame)
+  return decodeGeneric(frame)
+}
+
+function decodeGeneric(frame) {
   let [x, y, w, h] = frame.grid
   let dx = w / 8,
     dy = h / 9
@@ -219,6 +223,56 @@ export function decode(frame) {
   )
 }
 
+// 行列始终从投屏左上角开始计数，避免黑方在下时把问题格指反。
+const cellName = (i) =>
+  '第' + (Math.floor(i / 9) + 1) + '行第' + ((i % 9) + 1) + '列'
+const weakCell = ([id, match, lead, wood]) =>
+  id >= 0 && (match < 620 || lead < 90 || wood < 30)
+
+// 独立定位、字形和棋规都通过后才展示候选。清晰格不能冲突，弱格不能凭空增减棋子。
+function reviewJJ(frame, cells, evidence, seen, weak) {
+  if (!frame.alternate || weak.length > 3) return null
+  let p
+  try {
+    p = decodeGeneric({ ...frame, ...frame.alternate })
+  } catch {
+    return null
+  }
+  if (p.uncertain) return null
+  for (let i = 0; i < 90; i++) {
+    const j = p.flipped ? 89 - i : i
+    const c = p.cells[j]
+    if (!weak.includes(i)) {
+      const expected = cells[i] === 'x' ? evidence[i].back : cells[i]
+      if (expected !== c) return null
+      continue
+    }
+    const [prior, score] = seen.get(i) ?? ['.', 0]
+    const [, , , wood, , shade] = frame.jj.squares[i]
+    if (shade > 64) return null
+    if (c === '.') {
+      if (wood >= 30 || prior !== '.') return null
+    } else if (
+      wood < 30 ||
+      score < 0.65 ||
+      prior !== (c === 'X' ? 'x' : c) ||
+      !p.evidence[j]?.matched ||
+      p.evidence[j].quality < 0.72
+    )
+      return null
+    p.flags.push({
+      kind: '通用复核',
+      col: i % 9,
+      row: Math.floor(i / 9),
+      selected: c,
+    })
+  }
+  p.review = weak.map(cellName).join('、')
+  p.uncertain = weak.length
+  p.manualReview = true
+  return p
+}
+
 // 对木纹 JJ 棋子，用逐格笔画证据复查漏框和同色误判。动画和结算界面只等待，不猜棋种。
 function decodeJJ(frame) {
   const { fit, squares } = frame.jj
@@ -244,22 +298,38 @@ function decodeJJ(frame) {
       Math.abs((u - x) / dx - col) > 0.32 ||
       Math.abs((v - y) / dy - row) > 0.32
     ) {
-      if (s > 0.65) throw Error('等待棋子落稳')
+      if (s > 0.65) throw Error('棋子偏离交点，请检查框选范围')
       continue
     }
     const pos = row * 9 + col
     if (!seen.has(pos) || seen.get(pos)[1] < s) seen.set(pos, [labels[k], s])
   }
+  // 半透明横幅会压低局部对比度。与同一画面中的其他暗子比较，避免把整窗偏暗当成遮挡。
+  const backs = squares
+    .filter(
+      ([id, match, , , , , , contrast]) =>
+        (id === 7 || id === 15) && match >= 690 && contrast > 0,
+    )
+    .map((entry) => entry[7])
+    .sort((a, b) => a - b)
+  const dim = backs.length >= 5 ? backs[Math.floor(backs.length / 2)] * 0.55 : 0
+  const weak = []
   const kinds = 'KABNRCPXkabnrcpx'
   let uncertain = 0
   for (let i = 0; i < 90; ++i) {
     const [id, match, lead, wood, redInk, shade, lifted] = squares[i]
     const [prior, confidence] = seen.get(i) ?? ['.', 0]
     if (id < 0) {
-      if (confidence > 0.72 || shade > 64) throw Error('等待遮挡或动效结束')
+      if (confidence > 0.72 || shade > 64)
+        throw Error(cellName(i) + '有遮挡或动效，请检查棋盘')
       continue
     }
-    if (match < 620 || lead < 90 || wood < 30) throw Error('等待棋子落稳')
+    if ((id === 7 || id === 15) && squares[i][7] < dim)
+      throw Error(cellName(i) + '暗子局部变淡，请检查遮挡')
+    if (weakCell(squares[i])) {
+      weak.push(i)
+      continue
+    }
     const label = kinds[id]
     const c = label === 'X' ? 'x' : label
     if (!c) throw Error('棋子字形不清')
@@ -286,6 +356,11 @@ function decodeJJ(frame) {
       quality: match / 1000,
       back: label,
     }
+  }
+  if (weak.length) {
+    const candidate = !uncertain && reviewJJ(frame, cells, evidence, seen, weak)
+    if (candidate) return candidate
+    throw Error(cellName(weak[0]) + '字形不清，请放大窗口或框选棋盘')
   }
   const answer = validateBoard(
     frame,
@@ -330,7 +405,9 @@ function validateBoard(frame, cells, evidence, flags, uncertain, fitted, jj) {
       if (initial[i]?.toLowerCase() !== 'x')
         throw Error('暗子偏离起始格，请检查框选范围')
       if (jj && evidence[i].back !== initial[i])
-        throw Error('等待暗子翻开或回到原位')
+        throw Error(
+          cellName(flipped ? 89 - i : i) + '暗子颜色异常，请检查投屏或翻子动画',
+        )
       cells[i] = initial[i]
     } else if (c in unseen && --unseen[c] < 0)
       throw Error('同类棋子过多，请检查识别结果')
