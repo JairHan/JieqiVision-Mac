@@ -1,0 +1,42 @@
+diff --git a/src/uci.cpp b/src/uci.cpp
+index 634fe87..3575414 100644
+--- a/src/uci.cpp
++++ b/src/uci.cpp
+@@ -64,8 +64,23 @@ namespace {
+         is >> token; // Consume the "moves" token, if any
+     }
+     else if (token == "fen")
++    {
++        vector<string> fields;
+         while (is >> token && token != "moves")
+-            fen += token + " ";
++            fields.push_back(token);
++
++        // JieqiBox 的暗子池已经按行棋方视角计算，额外的被吃暗子记录不参与估值。
++        // 统一为盘面、行棋方、剩余暗子池及两项计数，保留原生五段格式。
++        if (fields.size() == 6 && (fields[1] == "w" || fields[1] == "b"))
++            fields.erase(fields.begin() + 3);
++        else if (fields.size() == 7 && (fields[1] == "w" || fields[1] == "b"))
++            fields = {fields[0], fields[1], fields[6], fields[4], fields[5]};
++        else if (fields.size() == 7 && (fields[2] == "w" || fields[2] == "b"))
++            fields = {fields[0], fields[2], fields[1], fields[5], fields[6]};
++
++        for (const auto& field : fields)
++            fen += field + " ";
++    }
+     else
+         return;
+ 
+@@ -75,10 +90,10 @@ namespace {
+     // Parse the move list, if any
+     while (is >> token)
+     {
++        // 每步只使用该步给出的揭子和吃子信息，避免沿用上一步的暗子身份。
++        pGet = pCaptured = NO_PIECE;
+         if (token.size() == 4) {
+             MoveStr = token;
+-            pGet = NO_PIECE;
+-            pCaptured = NO_PIECE;
+         }
+         else if (token.size() == 5)
+         {

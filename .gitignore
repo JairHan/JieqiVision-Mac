@@ -1,0 +1,37 @@
+# 本地构建目录、下载缓存和签名后的应用
+/vendor/
+/gui/node_modules/
+/gui/dist/
+*.app/
+*.dSYM/
+.DS_Store
+*.bak
+*.log
+*.part
+*.tsbuildinfo
+/res/source/src/PikaJieQi
+/res/source/src/.depend*
+/res/source/src/*.o
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+# 本机对局、识别样本和凭据不随源码发布
+识别样本/
+识别样本归档/
+samples/
+*.scan
+*.onnx
+*.nnue
+*.p12
+*.pfx
+*.pem
+*.key
+*.keystore
+*.mobileprovision
+.env
+.env.*
+Autosave.json
+config.ini
+*.jb
