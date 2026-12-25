@@ -5,11 +5,12 @@ import MovePreview from './MovePreview.vue'
 import EngineChoice from './EngineChoice.vue'
 import { inject, computed, ref } from 'vue'
 import { team, modeTitle, notation } from './position.js'
-import { labelScore } from './engine.js'
 import Material from './Material.vue'
 const {
   s,
   prefs,
+  scoreText,
+  scoreTone,
   variant,
   link,
   current,
@@ -151,8 +152,8 @@ function toggleAuto() {
               : '—'
         }}</b>
         <span class="spacer"></span
-        ><strong :class="{ red: score?.cp > 0 }">{{
-          score ? labelScore(score.cp, score.mate) : '—'
+        ><strong :class="scoreTone(score)" title="我方得分">{{
+          score ? scoreText(score) : '—'
         }}</strong>
         <button
           class="icon mini"

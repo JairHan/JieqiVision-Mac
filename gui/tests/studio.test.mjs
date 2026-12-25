@@ -18,7 +18,7 @@ import {
   estimatePool,
 } from '../src/studio/position.js'
 import { paths, Follower } from '../src/studio/continuity.js'
-import { createEngine, parseInfo } from '../src/studio/engine.js'
+import { createEngine, parseInfo, labelScore } from '../src/studio/engine.js'
 import { lessons } from '../src/studio/lessons.js'
 import {
   readText,
@@ -214,12 +214,26 @@ test('全部内置练习只存在一个一步将死解', () => {
       assert.deepEqual(wins, [answer])
     }
 })
-test('评分始终从红方视角显示', () => {
-  assert.equal(parseInfo('info depth 7 score cp 54 pv b2e2', 'black').cp, -54)
-  assert.equal(
-    parseInfo('info depth 7 score mate -3 pv b2e2', 'black').label,
-    '红胜 M3',
-  )
+test('评分以红方为存储基准，以我方为显示视角，轮到对方不倒转', () => {
+  const black = parseInfo('info depth 7 score cp 54 pv b2e2', 'black')
+  assert.equal(black.cp, -54)
+  assert.equal(labelScore(black.cp, false, 'black'), '+54')
+  assert.equal(labelScore(black.cp, false, 'red'), '-54')
+  assert.equal(labelScore(0, false, 'black'), '0')
+  assert.equal(labelScore(null, false, 'red'), '待分析')
+  const saved = parseInfo('info depth 7 score mate -3 pv b2e2', 'black')
+  assert.equal(labelScore(saved.cp, saved.mate, 'red'), '3步杀')
+  assert.equal(labelScore(saved.cp, saved.mate, 'black'), '对方3步杀')
+  for (const us of ['black', 'red']) {
+    const win = parseInfo('info score mate 1 pv b2e2', us)
+    const loss = parseInfo('info score mate -1 pv b2e2', us)
+    assert.equal(labelScore(win.cp, true, us), '绝杀')
+    assert.equal(labelScore(loss.cp, true, us), '对方绝杀')
+    assert.equal(
+      labelScore(parseInfo('info score mate 0 pv b2e2', us).cp, true, us),
+      '我方被将死',
+    )
+  }
 })
 test('引擎查询被新查询取代，停算回执与过期进程不能写回', async () => {
   const log = []

@@ -266,10 +266,10 @@ prev.prev - 前々の手（無限ネスト対応）`,
 
   // についてダイアログ
   about: {
-    title: 'JieqiBoxについて',
+    title: 'QiMouについて',
     version: 'バージョン',
     description:
-      'TauriとVue 3で構築された現代的な揭棋解析とゲームデスクトップアプリケーション。',
+      '棋眸（QiMou）のクラシック揭棋画面です。ローカル対局、ウィンドウ内の盤面認識、局面分析に対応しています。',
     author: '作者',
     license: 'ライセンス',
     github: 'GitHub',

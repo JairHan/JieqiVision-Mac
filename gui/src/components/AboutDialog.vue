@@ -9,7 +9,7 @@
       <v-card-text>
         <div class="about-content">
           <div class="app-info">
-            <h3>JieqiBox</h3>
+            <h3>棋眸 · QiMou</h3>
             <p class="version">{{ $t('about.version') }} {{ version }}</p>
             <div class="mt-2">
               <v-btn
@@ -38,7 +38,11 @@
 
           <div class="author-info">
             <h4>{{ $t('about.author') }}</h4>
-            <p><strong>Velithia</strong></p>
+            <p><strong>dxeledx</strong></p>
+            <p>
+              <a href="https://github.com/Velithia/JieqiBox" @click.prevent="openExternalLink('https://github.com/Velithia/JieqiBox')">JieqiBox 0.7.2</a>
+              · Velithia
+            </p>
           </div>
 
           <v-divider class="my-4"></v-divider>
@@ -51,7 +55,7 @@
                 variant="text"
                 color="primary"
                 @click="
-                  openExternalLink('https://github.com/Velithia/JieqiBox')
+                  openExternalLink(repository)
                 "
                 class="link-btn"
               >
@@ -64,9 +68,7 @@
                 variant="text"
                 color="primary"
                 @click="
-                  openExternalLink(
-                    'https://github.com/Velithia/JieqiBox/releases'
-                  )
+                  openExternalLink(repository + '/releases/latest')
                 "
                 class="link-btn"
               >
@@ -127,18 +129,15 @@
   import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
 
-  // Import version from package.json
   import packageJson from '../../package.json'
 
-  // Dialog visibility state
   const dialog = ref(false)
 
-  // Get version from package.json
   const version = packageJson.version
+  const repository = 'https://github.com/dxeledx/QiMou'
 
   const { t } = useI18n()
 
-  // Update check state
   const checkingUpdate = ref(false)
   const updateStatus = ref('')
   const updateStatusClass = ref('')
@@ -161,13 +160,10 @@
     updateStatusClass.value = 'status-info'
 
     try {
-      const response = await fetch(
-        `https://cdn.jsdelivr.net/gh/Velithia/JieqiBox/?t=${Date.now()}`,
-        { cache: 'no-store' }
-      )
-      const text = await response.text()
-      const match = text.match(/Velithia\/JieqiBox@(\d+\.\d+\.\d+)/)
-
+      // 用户点击检查更新时，只读取本项目最新正式版的标签。
+      const response = await fetch('https://api.github.com/repos/dxeledx/QiMou/releases/latest', { cache: 'no-store' })
+      if (!response.ok) throw Error('Release unavailable')
+      const match = String((await response.json()).tag_name).match(/^v?(\d+\.\d+\.\d+)$/)
       if (match) {
         const latestVersion = match[1]
         if (compareVersions(latestVersion, version) > 0) {

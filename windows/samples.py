@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 
+# 沿用原有识别样本、设置和 WebView2 用户配置目录。
 HOME = Path(os.environ["LOCALAPPDATA"]) / "JieqiVision"
 MIB = 1024**2
 

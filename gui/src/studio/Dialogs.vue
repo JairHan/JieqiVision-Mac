@@ -1,6 +1,7 @@
 <script setup>
 import ControlStatus from './ControlStatus.vue'
 import EngineChoice from './EngineChoice.vue'
+import { version } from '../../package.json'
 import { selectedModel } from './models.js'
 import { ref, computed, inject, watch } from 'vue'
 import {
@@ -813,7 +814,7 @@ const commands = [
             截图选点」可记录结算按钮。先试识别并保存，再手动开启自动续盘。紧急停止请按
             ⌃⌥. 。
           </p>
-          <b>揭棋识别 2.1.2 · Apple Silicon</b>
+          <b>棋眸 QiMou {{ version }} · Apple Silicon</b>
         </template>
         <template v-else-if="s.modal === 'prune'">
           <p>移除「{{ current.label }}」及其所有后续变化？此操作无法撤销。</p>

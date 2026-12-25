@@ -22,6 +22,7 @@ const stamp = () =>
   Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
 export function documentFor(p, title = '') {
   return {
+    // 棋谱格式独立于产品名，旧版本也能读取棋眸保存的棋谱。
     format: 'JieqiVision/2',
     id: stamp(),
     variant: p.variant,

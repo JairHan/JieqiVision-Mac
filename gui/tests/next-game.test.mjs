@@ -109,3 +109,29 @@ test('内置选择按棋种隔离，未知或跨棋种标识回退到正确默�
   assert.equal(selectedModel('jieqi', { jieqiModel: 'fairy' }).id, 'jieqi')
   assert.equal(selectedModel('jieqi', { jieqiModel: 'abj' }).id, 'abj')
 })
+
+test('重开同一道题须有续盘完成、按钮消失和不同采集序号的佐证', () => {
+  const f = new Follower()
+  f.anchor(next, view(next), true, 0)
+  const feed = (time, sequence, clear, finished = true) =>
+    f.observe(view(next), {
+      variant: 'xiangqi',
+      time,
+      sequence,
+      finished,
+      nextSide: 'red',
+      presetSide: 'red',
+      restartBoard: clear ? pack(next.cells) : '',
+    })
+  assert.equal(feed(50, 1, false).kind, 'same')
+  assert.equal(feed(150, 2, true, false).kind, 'same')
+  assert.equal(feed(300, 3, true).kind, 'wait')
+  assert.equal(feed(900, 3, true).kind, 'wait')
+  assert.equal(feed(1000, 4, false).kind, 'same')
+  assert.equal(feed(1300, 5, true).kind, 'wait')
+  const reset = feed(1660, 6, true)
+  assert.equal(reset.kind, 'start')
+  assert(reset.known && reset.puzzle)
+  assert.equal(reset.p.turn, 'red')
+  assert.equal(feed(1900, 7, false).kind, 'same')
+})

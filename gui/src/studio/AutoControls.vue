@@ -17,7 +17,7 @@ function changePhone(e) {
 <template>
   <section class="automation group">
     <div class="row spread">
-      <label class="switch" title="识别到终局后匹配已设置的按钮">
+      <label class="switch" title="持续核对已录制的续盘按钮">
         <input
           type="checkbox"
           :checked="r.armed"

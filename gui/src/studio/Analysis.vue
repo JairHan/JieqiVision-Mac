@@ -12,11 +12,12 @@ import {
   parseMove,
   pvText,
 } from './position.js'
-import { labelScore } from './engine.js'
 import Material from './Material.vue'
 const {
   s,
   prefs,
+  scoreText,
+  scoreTone,
   variant,
   link,
   e,
@@ -62,7 +63,13 @@ const blocked = computed(
     s.autoReplay ||
     s.preview ||
     s.ai !== 'off' ||
-    (ui.mode && (!ui.known || ui.paused)) ||
+    (ui.mode &&
+      (!ui.known ||
+        ui.paused ||
+        ui.phase !== 'locked' ||
+        ui.manual ||
+        link.series.state.triggered ||
+        link.series.state.checkingButton)) ||
     result.value,
 )
 const limit = computed(() =>
@@ -103,7 +110,7 @@ function darkSummary(m) {
 }
 function setRange(n) {
   prefs.pv = n
-  if (!blocked.value) refresh(true)
+  if (!blocked.value && e.phase !== 'off') refresh(true)
 }
 function number(n) {
   return !n
@@ -129,8 +136,9 @@ function number(n) {
         <span
           v-if="score"
           class="eval"
-          :class="score.cp > 0 ? 'red' : score.cp < 0 ? 'black' : ''"
-          >{{ labelScore(score.cp, score.mate) }}</span
+          :class="scoreTone(score)"
+          title="我方得分，正分表示我方占优"
+          >{{ scoreText(score) }}</span
         >
       </div>
       <div class="row best-line">
@@ -262,9 +270,12 @@ function number(n) {
               <b>{{ notation(pos, entry.pv[0]) }}</b>
               <span class="mono muted smalltext">{{ entry.pv[0] }}</span>
               <span class="spacer"></span
-              ><b class="smalltext" :class="{ red: entry.cp > 0 }">{{
-                labelScore(entry.cp, entry.mate)
-              }}</b>
+              ><b
+                class="smalltext"
+                :class="scoreTone(entry)"
+                title="我方得分"
+                >{{ scoreText(entry) }}</b
+              >
             </div>
             <div class="pv ellipsis" :title="entry.pv.join(' ')">
               {{

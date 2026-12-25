@@ -417,9 +417,20 @@ body:has(.studio) {
   margin-right: 14px;
 }
 .studio .identity strong {
-  font-size: 17px;
-  letter-spacing: 0.02em;
+  font-size: 19px;
+  letter-spacing: 0.04em;
   white-space: nowrap;
+}
+.studio .identity .roman-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.015em;
+}
+@media (max-width: 1024px) {
+  .studio .identity .roman-name {
+    display: none;
+  }
 }
 .studio .mode-switch button {
   padding: 6px 19px;

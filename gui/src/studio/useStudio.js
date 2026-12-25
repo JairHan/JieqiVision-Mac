@@ -1,3 +1,4 @@
+import { scoreFor, labelScore } from '../scoreView.js'
 import { computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { native } from '../native'
 import {
@@ -153,9 +154,18 @@ export function useStudio() {
     job = 0,
     reviewId = 0,
     disposed = false
+  // 这是当前工作台的状态，不随自动存档或用户偏好恢复。打谱区实际落子、跳步或明确分析才激活。
+  let localReady = false
   const engine = createEngine(native, prefs, {
+    keepAlive: () =>
+      !!(
+        link?.control.armed.value &&
+        link.ui.mode === 'live' &&
+        !link.ui.paused
+      ),
     onDisconnect: () => {
-      link?.control.off('引擎已断开，自动走棋已关闭')
+      // 走棋授权针对窗口，引擎断开只撤销旧搜索；重新握手后由走棋模块重新绑定当前局面。
+      link?.control.hold('引擎重连中，恢复后自动复核')
       if (s.ai !== 'off') s.ai = 'off'
     },
   })
@@ -170,8 +180,8 @@ export function useStudio() {
     if (link.series.state.armed) link.series.stop('切换引擎后请重新开启续盘')
     stopSearch()
     prefs[modelKey(mode)] = id
-    engine.wake(mode, true)
-    refresh(true)
+    engine.standby(mode, true)
+    refresh()
     notify('已切换至 ' + model.value.name)
   }
   const evalOf = computed(() =>
@@ -285,6 +295,7 @@ export function useStudio() {
     clearInterval(replayTimer)
   }
   function quiesce() {
+    localReady = false
     stopReview()
     stopReplay()
     stopSearch()
@@ -307,12 +318,31 @@ export function useStudio() {
       !s.preview &&
       !disposed &&
       !link.ui.paused &&
-      (!link.ui.mode || (!!link.ui.known && link.ui.locked)) &&
+      (!link.ui.mode ||
+        (link.ui.known &&
+          link.ui.locked &&
+          link.ui.phase === 'locked' &&
+          !link.ui.manual &&
+          !link.ui.pending &&
+          !link.series.state.triggered &&
+          !link.series.state.checkingButton)) &&
       !result.value
     )
   }
   function runSearch(force = false, extra = {}) {
-    if (!shouldAuto() || (!force && !prefs.auto && !playerAI())) return
+    if (!shouldAuto()) return
+    if (!link.ui.mode) {
+      if (force || playerAI()) localReady = true
+      if (!localReady) return
+    }
+    // 新局等待走棋模块重新绑定时，由绑定成功后的分析请求启动搜索，避免抢先对上一局发 go。
+    if (link.control.held.value && !link.ui.estimated && !force) return
+    if (!force && !prefs.auto && !playerAI()) {
+      // 手动分析的用户仍可以在首次确认棋盘后开启自动走棋，只完成协议握手。
+      if (link.ui.mode === 'live' && e.phase === 'off')
+        engine.wake(variant.value)
+      return
+    }
     const p = pos.value,
       player = playerAI()
     const token = ++job,
@@ -387,8 +417,7 @@ export function useStudio() {
   }
   function refresh(force = false) {
     stopSearch()
-    if (variant.value !== e.variant || e.phase === 'off')
-      engine.wake(variant.value)
+    engine.standby(variant.value)
     runSearch(force)
   }
   function toggleSearch() {
@@ -434,8 +463,11 @@ export function useStudio() {
     s.flipped = flipped
     s.modal = ''
     s.showTools = false
-    engine.wake(doc.variant)
-    if (analyse) refresh()
+    engine.standby(doc.variant)
+    if (analyse) {
+      localReady = !link.ui.mode
+      refresh()
+    }
     persist()
   }
   async function archive(doc = s.doc, explicit = false) {
@@ -463,7 +495,7 @@ export function useStudio() {
       return
     }
     leave()
-    newDocument(restored(type))
+    newDocument(restored(type), false, false)
     s.tab = 'analysis'
     link.syncReader()
   }
@@ -600,6 +632,7 @@ export function useStudio() {
     )
     s.selected = -1
     s.preview = null
+    localReady = true
     if (prefs.sound) tickSound(p.cells[to] !== '.')
     if (result.value) {
       stopSearch()
@@ -643,6 +676,7 @@ export function useStudio() {
     s.playClock.active = false
     s.preview = null
     s.selected = -1
+    if (s.doc.cursor !== i) localReady = true
     s.doc.cursor = i
     refresh()
   }
@@ -994,9 +1028,9 @@ export function useStudio() {
     if (!prefs.auto || restart || reader) link.control.off('设置已变化')
     if (restart) {
       stopSearch()
-      engine.wake(variant.value, true)
+      engine.standby(variant.value, true)
     }
-    if (!s.editing && !s.training) refresh(restart)
+    if (!s.editing && !s.training) refresh()
   }
   async function libraryRefresh() {
     try {
@@ -1192,6 +1226,22 @@ export function useStudio() {
     persist,
     runSearch,
   })
+  // 原窗口的下方是连线时的我方，本地翻转不影响得分。人机模式采用玩家阵营，打谱取下方。
+  const mySide = computed(
+    () =>
+      link.control.side.value ||
+      (s.ai === 'red'
+        ? 'black'
+        : s.ai === 'black'
+          ? 'red'
+          : s.flipped
+            ? 'black'
+            : 'red'),
+  )
+  const myScore = (score) => scoreFor(score?.cp, mySide.value)
+  const scoreText = (score) => labelScore(score?.cp, score?.mate, mySide.value)
+  const scoreTone = (score) =>
+    myScore(score) > 0 ? 'good' : myScore(score) < 0 ? 'danger' : ''
   function hotkey(e) {
     if (e.key === 'Escape') {
       if (s.pending) s.pending = null
@@ -1246,7 +1296,7 @@ export function useStudio() {
       s.autoReplay
     )
       return
-    link.control.off()
+    link.control.hold('布局切换中，正在核对原窗口')
     await safe(async () => {
       await native('compact', { value: !s.compact })
       s.compact = !s.compact
@@ -1284,8 +1334,8 @@ export function useStudio() {
     clockBase = performance.now()
     clockTimer = setInterval(tick, 250)
     link.syncReader()
-    engine.wake(variant.value)
-    runSearch()
+    // 启动时只恢复棋盘，不对初始阵型或上次保留的局面发起搜索。
+    engine.standby(variant.value)
   })
   onUnmounted(() => {
     disposed = true
@@ -1317,6 +1367,10 @@ export function useStudio() {
     e,
     engine,
     evalOf,
+    mySide,
+    myScore,
+    scoreText,
+    scoreTone,
     report,
     notify,
     safe,

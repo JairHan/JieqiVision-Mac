@@ -265,10 +265,10 @@ prev.prev - 전전 수 (무한 중첩 지원)`,
 
   // 정보 대화 상자
   about: {
-    title: 'JieqiBox 정보',
+    title: 'QiMou 정보',
     version: '버전',
     description:
-      'Tauri와 Vue 3로 구축된 현대적인 제치(Jieqi) 분석 및 대국 데스크톱 애플리케이션입니다.',
+      'QiMou의 클래식 제치 화면에서 로컬 대국, 창의 장기판 인식 및 국면 분석을 이용할 수 있습니다.',
     author: '작성자',
     license: '라이선스',
     github: 'GitHub',

@@ -1,3 +1,4 @@
+import { mateLabel } from '../scoreView.js'
 import { computed, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MATE_SCORE_BASE } from '@/utils/constants'
@@ -52,8 +53,7 @@ export function useScoreFormatter(
 
     const formatScoreText = (scoreValue: number, isMate: boolean) => {
         if (isMate) {
-            const sign = scoreValue > 0 ? '+' : '-'
-            return `${sign}M${Math.abs(scoreValue)}`
+            return mateLabel(Math.abs(scoreValue), scoreValue > 0)
         }
         if (scoreValue === 0) return '0'
         return scoreValue > 0 ? `+${scoreValue}` : `${scoreValue}`
@@ -81,12 +81,7 @@ export function useScoreFormatter(
 
     const formatScoreFromRaw = (score: number) => {
         if (Math.abs(score) >= MATE_SCORE_BASE - 999) {
-            const sign = score > 0 ? '+' : '-'
-            const ply = Math.max(
-                0,
-                MATE_SCORE_BASE - Math.min(MATE_SCORE_BASE - 1, Math.abs(score))
-            )
-            return `${sign}M${ply}`
+            return mateLabel(Math.max(0, MATE_SCORE_BASE - Math.abs(score)), score > 0)
         }
         return score.toString()
     }

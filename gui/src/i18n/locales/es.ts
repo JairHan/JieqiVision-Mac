@@ -268,10 +268,10 @@ prev.prev - La jugada ante-anterior (soporta anidación infinita)`,
 
   // Diálogo Acerca de
   about: {
-    title: 'Acerca de JieqiBox',
+    title: 'Acerca de QiMou',
     version: 'Versión',
     description:
-      'Una aplicación de escritorio moderna para el análisis y juego de Jieqi, construida con Tauri y Vue 3.',
+      'La interfaz clásica de QiMou para jugar al Jieqi en local, reconocer el tablero en una ventana y analizar posiciones.',
     author: 'Autor',
     license: 'Licencia',
     github: 'GitHub',

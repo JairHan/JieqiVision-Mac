@@ -19,7 +19,7 @@
     if([route isEqual:@"ax"]){
         if(!AXIsProcessTrusted())return @"此版本尚未获得辅助功能授权，请点「权限检测」";
     }else if(!CGPreflightPostEventAccess()){
-        return AXIsProcessTrusted()?@"辅助功能已开，当前进程尚未取得鼠标权限。请按 ⌘Q 退出揭棋识别并重新打开":@"辅助功能授权尚未对当前程序生效，请点「权限检测」";
+        return AXIsProcessTrusted()?@"辅助功能已开，当前进程尚未取得鼠标权限。请按 ⌘Q 退出棋眸并重新打开":@"辅助功能授权尚未对当前程序生效，请点「权限检测」";
     }
     return nil;
 }
@@ -64,7 +64,7 @@
                     asyncMain(^{
                         if(!fresh||fresh[@"error"]||token!=self->version.load()||guard!=self->inputEpoch.load()||
                            ![self boundToEngine:args]||CACurrentMediaTime()-requested>2.4){
-                            reply(nil,@"手机画面不清或复核超时，未触控");return;
+                            reply(@{@"retry":@YES,@"reason":@"等待清晰的手机画面"},nil);return;
                         }
                         self->verifiedKey=NSUUID.UUID.UUIDString;
                         self->verifiedBounds=bounds;self->phoneScreen=screen;

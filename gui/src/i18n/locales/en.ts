@@ -267,10 +267,10 @@ prev.prev - Previous-previous move (supports infinite nesting)`,
 
   // About dialog
   about: {
-    title: 'About JieqiBox',
+    title: 'About QiMou',
     version: 'Version',
     description:
-      'A modern Jieqi analysis and game desktop application built with Tauri and Vue 3.',
+      'QiMou’s classic Jieqi interface for local play, window recognition and position analysis.',
     author: 'Author',
     license: 'License',
     github: 'GitHub',

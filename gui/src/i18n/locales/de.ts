@@ -270,10 +270,10 @@ prev.prev - Vorheriger-vorheriger Zug (unendlich verschachtelbar)`,
 
   // Über Dialog
   about: {
-    title: 'Über JieqiBox',
+    title: 'Über QiMou',
     version: 'Version',
     description:
-      'Eine moderne Desktop-Anwendung für Jieqi-Analyse und Spiel, erstellt mit Tauri und Vue 3.',
+      'Die klassische Jieqi-Oberfläche von QiMou für lokales Spielen, Bretterkennung in einem Fenster und Stellungsanalyse.',
     author: 'Autor',
     license: 'Lizenz',
     github: 'GitHub',

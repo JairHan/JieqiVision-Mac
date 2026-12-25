@@ -1,4 +1,4 @@
-"""Local WebView2 host for JieqiVision."""
+"""Local WebView2 host for QiMou."""
 import base64
 from collections import deque
 import io
@@ -272,7 +272,7 @@ def main(test=None):
     dpi = capture.user.GetDpiForSystem() / 96
     width = min(1320, int(capture.user.GetSystemMetrics(0)/dpi)-40)
     height = min(920, int(capture.user.GetSystemMetrics(1)/dpi)-80)
-    window = host.window = webview.create_window("揭棋识别 · JieqiVision", PAGE,
+    window = host.window = webview.create_window("棋眸 · QiMou", PAGE,
                             width=width, height=height, min_size=(min(width, 960), min(height, 680)))
     window.expose(host.request)
 

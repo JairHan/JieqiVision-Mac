@@ -269,10 +269,10 @@ prev.prev - L'avant-avant-dernier coup (imbrication infinie)`,
 
   // À propos
   about: {
-    title: 'À propos de JieqiBox',
+    title: 'À propos de QiMou',
     version: 'Version',
     description:
-      "Une application de bureau moderne pour l'analyse et le jeu de Jieqi, construite avec Tauri et Vue 3.",
+      'L’interface classique de QiMou pour jouer au Jieqi en local, reconnaître le plateau dans une fenêtre et analyser la position.',
     author: 'Auteur',
     license: 'Licence',
     github: 'GitHub',

@@ -268,10 +268,10 @@ prev.prev - Langkah sebelum sebelumnya (sokongan bersarang tanpa had)`,
 
   // Perihal
   about: {
-    title: 'Tentang JieqiBox',
+    title: 'Tentang QiMou',
     version: 'Versi',
     description:
-      'Aplikasi desktop moden untuk analisis dan permainan Jieqi, dibina dengan Tauri dan Vue 3.',
+      'Antara muka Jieqi klasik QiMou untuk permainan setempat, pengecaman papan dalam tetingkap dan analisis kedudukan.',
     author: 'Pengarang',
     license: 'Lesen',
     github: 'GitHub',

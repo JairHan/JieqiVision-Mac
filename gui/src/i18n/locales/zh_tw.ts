@@ -260,10 +260,10 @@ prev.prev - 上上步（支援無限巢狀）`,
 
   // 關於對話框
   about: {
-    title: '關於JieqiBox',
+    title: '關於棋眸',
     version: '版本',
     description:
-      '一個現代化的揭棋分析和對弈桌面應用程式，基於 Tauri 和 Vue 3 建構。',
+      '棋眸的經典揭棋介面，支援本機對弈、視窗辨識與局面分析。',
     author: '作者',
     license: '授權條款',
     github: 'GitHub',

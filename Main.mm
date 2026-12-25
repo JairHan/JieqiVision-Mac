@@ -46,7 +46,7 @@ typedef void (^Reply)(id,NSString *);
     std::unique_ptr<Detector> detector;
     BoardCache cache;
     std::atomic<int> version;
-    BOOL busy,paused,changed;
+    BOOL busy,paused,changed,forceScan;
     int repeats;
     NSTimer *timer;
     NSString *source;
@@ -68,7 +68,9 @@ typedef void (^Reply)(id,NSString *);
     std::atomic<int> seriesEpoch;
     NSArray *continueSteps;
     id referenceImage;
-    NSUInteger continueIndex;
+    NSUInteger continueIndex,lastProbeSequence,matchSequence;
+    NSString *inputInFlight;
+    double releasedAfter;
     double nextCheck,matchAt,activatedAt;
     BOOL continueBusy,awaitingGame;
     NSUInteger continuedCount,continueLimit,matchIndex;
@@ -116,9 +118,9 @@ typedef void (^Reply)(id,NSString *);
     inference=dispatch_queue_create("local.jieqi.vision",DISPATCH_QUEUE_SERIAL);
     ci=[CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}];
     NSMenu *bar=[NSMenu new];
-    NSMenuItem *root=[bar addItemWithTitle:@"揭棋" action:nil keyEquivalent:@""];
+    NSMenuItem *root=[bar addItemWithTitle:@"棋眸" action:nil keyEquivalent:@""];
     NSMenu *appMenu=[NSMenu new];root.submenu=appMenu;
-    [appMenu addItemWithTitle:@"关于揭棋识别" action:@selector(about:) keyEquivalent:@""];
+    [appMenu addItemWithTitle:@"关于棋眸" action:@selector(about:) keyEquivalent:@""];
     [appMenu addItemWithTitle:@"打开原版 JieqiBox" action:@selector(original:) keyEquivalent:@""];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"隐藏" action:@selector(hide:) keyEquivalent:@"h"];
@@ -149,11 +151,12 @@ typedef void (^Reply)(id,NSString *);
     window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,MIN(1190.,f.size.width-52),MIN(844.,f.size.height-75))
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
-    window.title=@"揭棋识别";
+    window.title=@"棋眸";
     window.minSize=NSMakeSize(865,640);
     window.releasedWhenClosed=NO;
     window.delegate=self;
     [window center];
+    // 保留旧版窗口布局的存储键，首次打开棋眸时沿用原有位置和大小。
     [window setFrameAutosaveName:@"JieqiVisionMain"];
     // 并排使用时旧窗口有时伸到屏幕外，刚好遮掉右侧的自动走棋开关。优先保留左边给投屏。
     NSRect available=(window.screen?:NSScreen.mainScreen).visibleFrame,frame=window.frame;
@@ -184,7 +187,7 @@ typedef void (^Reply)(id,NSString *);
 -(BOOL)setCompactBoard:(BOOL)on {
     if(compactWindow==on)return YES;
     if(window.styleMask&NSWindowStyleMaskFullScreen)return NO;
-    [self cancelMove:@"窗口布局已切换，请核对投屏后再开启"];
+    [self holdMove];
     if(on){
         desktopFrame=window.frame;
         [window setFrameAutosaveName:@""];
@@ -210,8 +213,8 @@ typedef void (^Reply)(id,NSString *);
     [self emit:@"onStudyAction" value:@(sender.tag)];
 }
 -(void)about:(id)sender {
-    NSAlert *a=[NSAlert new];a.messageText=@"JieqiBox · 揭棋识别";
-    a.informativeText=@"象棋与揭棋 2.1.2  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n象棋  Pikafish / Fairy-Stockfish / ElephantEye\n揭棋  PikaJieQi / AB JChess / JQE\n\n仅在手动启用走棋或续盘后操作已选目标。使用 ⌃⌥. 可紧急停止。";
+    NSAlert *a=[NSAlert new];a.messageText=@"棋眸 · QiMou";
+    a.informativeText=@"象棋与揭棋 2.1.3  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n象棋  Pikafish / Fairy-Stockfish / ElephantEye\n揭棋  PikaJieQi / AB JChess / JQE\n\n仅在手动启用走棋或续盘后操作已选目标。使用 ⌃⌥. 可紧急停止。";
     [a runModal];
 }
 -(void)original:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/Applications/JieqiBox.app"]]; }
@@ -239,8 +242,15 @@ typedef void (^Reply)(id,NSString *);
 -(void)emit:(NSString *)name value:(id)data {
     [web evaluateJavaScript:[NSString stringWithFormat:@"window.%@ && window.%@(%@)",name,name,json(data)] completionHandler:nil];
 }
+-(void)invalidateEngineMove {
+    // 工作台可以在原窗口上重启引擎。只废弃旧搜索的凭据，保留热键和已发送局面的去重记录。
+    if(engineSession){
+        ++inputEpoch;verifiedKey=nil;verifiedFrame=nil;
+    }else [self cancelMove:@"引擎已退出"];
+    lastBest=nil;lastFen=nil;acceptingBest=NO;
+}
 -(void)killEngine {
-    [self cancelMove:@"引擎已退出"];lastBest=nil;lastFen=nil;acceptingBest=NO;
+    [self invalidateEngineMove];
     pipeOut.fileHandleForReading.readabilityHandler=nil;
     if (engine.running) [engine terminate];
     pipeIn=nil;pipeOut=nil;engine=nil;
@@ -270,7 +280,7 @@ typedef void (^Reply)(id,NSString *);
 }
 -(void)receive:(NSData*)bytes from:(NSFileHandle*)fd {
     if(fd!=pipeOut.fileHandleForReading)return;
-    if(!bytes.length){[self cancelMove:@"引擎已退出"];if(engineSession)[self emit:@"onStudioEngine" value:@{@"id":engineSession,@"exited":@YES}];
+    if(!bytes.length){[self invalidateEngineMove];if(engineSession)[self emit:@"onStudioEngine" value:@{@"id":engineSession,@"exited":@YES}];
         else [self emit:@"onPikaExit" value:@1];return;}
     [pending appendData:bytes];
     // UCI 的一行可能跨越多次管道读取，完整切分后再交给界面。
@@ -386,7 +396,8 @@ typedef void (^Reply)(id,NSString *);
         suspended=YES;
         if(latest){CGImageRelease(latest);latest=NULL;}
         [self resetSamples];
-        [self cancelMove:@"窗口暂停或不可见"];[self stopNext:@"窗口不可见"];
+        // 只有原共享流仍在时才允许恢复。撤掉旧坐标与模板候选，保留开关和已发送手的记录。
+        [self pauseInputForSignal];
         if(!paused)[self status:@"warning" message:@"窗口画面不可用，请恢复窗口或检查投屏"];
         ++version;[self finishWindowFrame:NULL time:0];return;
     }
@@ -436,13 +447,20 @@ typedef void (^Reply)(id,NSString *);
         if(serial==self->frameRequest)[self finishWindowFrame:NULL time:0];
     });
 }
+-(void)pauseInputForSignal {
+    ++inputEpoch;++seriesEpoch;
+    verifiedKey=nil;verifiedFrame=nil;
+    matchAt=0;lastProbeSequence=matchSequence=0;
+    if(!engineSession&&armedKey)[self cancelMove:@"投屏暂时不可用"];
+}
 -(void)retryScan {
-    if(!stream || paused || !latest || waitingFrame)return;
+    if(!stream || paused || !latest || waitingFrame || inputInFlight || continueBusy ||
+       (matchAt&&CACurrentMediaTime()-matchAt<2.5))return;
     int token=version.load();
     [self nextWindowFrame:^(CGImageRef image,double time){
         if(token!=self->version.load() || !self->stream || self->paused || !self->latest)return;
-        // 预览超时可在最近一帧上重新跑模型。走棋复核必须有独立的新帧。
-        ++self->version;
+        // 刷新只要求下一次推理跳过缓存。切换版本号会误撤销并发的选子与落子。
+        self->forceScan=YES;
         self->changed=YES;self->repeats=1;
         [self scan];
     }];
@@ -452,31 +470,36 @@ typedef void (^Reply)(id,NSString *);
     if(stream && !paused && !suspended && latest && !waitingFrame &&
        CACurrentMediaTime()-lastSignal>3 && CACurrentMediaTime()-signalCheck>5){
         signalCheck=CACurrentMediaTime();
-        [self cancelMove:@"共享信号中断，自动走棋已关闭"];[self stopNext:@"共享信号中断"];
+        [self pauseInputForSignal];
         [self emit:@"onStreamLag" value:@(sourceSession)];
         [self retryScan];
     }
     if(paused || busy || !latest || (!changed && repeats<=0))return;
     if(!changed)--repeats;
     changed=NO;busy=YES;
-    int token=version.load(); CGRect region=manual; BOOL live=(stream!=nil);
+    int token=version.load(); CGRect region=manual; BOOL live=(stream!=nil),refresh=forceScan;forceScan=NO;
     NSUInteger frameID=captureSequence;
     NSInteger reader=skin;
     double started=CACurrentMediaTime(),sampleTime=lastCapture;
+    // 重开同一题时盘面可能完全相同。最后一步点击后，另用新画面确认结算按钮已经消失。
+    NSString *ended=awaitingGame&&continueIndex&&lastSeriesIndex<continueSteps.count&&
+        sampleTime>activatedAt+.55?continueKey:nil;
+    NSDictionary *target=ended?continueSteps[lastSeriesIndex]:nil;
     CGImageRef image=CGImageRetain(latest);
     dispatch_async(inference,^{
         @autoreleasepool {
             NSDictionary *frame;
-            BOOL reused=NO;
+            BOOL reused=NO,cleared=NO;
             try {
                 if(!self->detector) self->detector=std::make_unique<Detector>(resource(@"jieqi.onnx").fileSystemRepresentation,resource(@"classifier.onnx").fileSystemRepresentation,resource(@"pieces.onnx").fileSystemRepresentation,resource(@"pose.onnx").fileSystemRepresentation,resource(@"xiangqi.onnx").fileSystemRepresentation);
                 double now=CACurrentMediaTime();
-                frame=live?self->cache.reuse(image,token,now):nil;
+                frame=live&&!refresh&&!target?self->cache.reuse(image,token,now):nil;
                 reused=frame!=nil;
                 if(!frame){
                     frame=scanFrame(*self->detector,image,region,reader);
                     if(live)self->cache.save(image,frame,token,now);
                 }
+                if(target&&frame&&!frame[@"error"])cleared=!ContinueControl::locate(target,image).found;
             } catch(const std::exception &e) {frame=@{@"error":@"识别模块加载失败，请检查模型文件"};NSLog(@"%s",e.what());}
             asyncMain(^{
                 self->busy=NO;
@@ -485,6 +508,7 @@ typedef void (^Reply)(id,NSString *);
                     NSMutableDictionary *packet=[[self registerSample:frame image:image] mutableCopy];
                     packet[@"sequence"]=@(frameID);packet[@"session"]=@(self->sourceSession);
                     packet[@"cached"]=@(reused);
+                    if(cleared&&[ended isEqual:self->continueKey]&&self->awaitingGame)packet[@"seriesClear"]=@YES;
                     packet[@"cost"]=@(lround((CACurrentMediaTime()-started)*1000));
                     packet[@"age"]=@(live?lround((CACurrentMediaTime()-sampleTime)*1000):0);
                     [self emit:@"onScanBoxes" value:packet];

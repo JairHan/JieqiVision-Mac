@@ -103,6 +103,8 @@ function fixture(t, override = {}) {
         },
         game,
         engine,
+        resilient: override.resilient ?? true,
+        checkingButton: override.checkingButton,
         turn,
         state,
         mode: ref('live'),
@@ -148,7 +150,18 @@ function fixture(t, override = {}) {
     await nextTick()
     return pos
   }
-  return { play, suggest, follow, calls, sent, log, trusted, state, best }
+  return {
+    play,
+    suggest,
+    follow,
+    calls,
+    sent,
+    log,
+    trusted,
+    state,
+    best,
+    engine,
+  }
 }
 test('三步杀快回读，单帧跨过双方两步仍只发送三手红棋', async (t) => {
   const s = fixture(t)
@@ -228,7 +241,7 @@ test('投屏和引擎局面不符不发点击', async (t) => {
   })
   await s.play.toggle()
   await s.suggest('h7h9')
-  assert(!s.play.armed.value)
+  assert(s.play.armed.value)
   assert.deepEqual(s.sent, [])
 })
 test('字形证据与木纹不一致不能替换库存正常的棋子', () => {
@@ -347,4 +360,132 @@ test('慢回读时保留上一手，不因暂时遮挡撤销或重新投递', as
   await s.follow('h7h9', 'd7e9')
   await s.suggest('h9e9')
   assert.deepEqual(s.sent, ['h7h9', 'h9e9'])
+})
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+test('短时失焦、连续缺帧和选子前凭据失效后自动复核，只发送一次', async (t) => {
+  let attempts = 0,
+    released = 0
+  const s = fixture(t, {
+    recheck: () => {
+      attempts++
+      if (attempts === 1)
+        return { retry: true, waiting: true, reason: '等待前台' }
+      if (attempts <= 3) return { retry: true }
+      return { ticket: 'checked', frame: picture(start) }
+    },
+    play: () => (++released === 1 ? { defer: '等待遮挡消失' } : true),
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  for (let i = 0; i < 70 && released < 2; i++) await pause(50)
+  assert.equal(attempts, 5)
+  assert.equal(released, 2)
+  assert(s.play.armed.value)
+  assert.equal(s.play.expectedMove(), 'h7h9')
+  s.play.recover()
+  await nextTick()
+  assert.equal(released, 2)
+  assert(!s.calls.includes('disarm'))
+})
+test('复核短暂读成别的棋盘后，用新帧恢复，旧票据不能复用', async (t) => {
+  let i = 0
+  const s = fixture(t, {
+    recheck: () =>
+      i++
+        ? { ticket: 'checked', frame: picture(start) }
+        : { ticket: 'stale', frame: picture(advance(start, 'h7h9')) },
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  assert.deepEqual(s.sent, [])
+  await settleRound()
+  assert.deepEqual(s.sent, ['h7h9'])
+  assert(s.play.armed.value)
+})
+test('正在选子到抬起期间不允许续盘，只有明确没点到的请求能重试', async (t) => {
+  let finish
+  const s = fixture(t, {
+    play: () =>
+      new Promise((ok) => {
+        finish = ok
+      }),
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  assert(s.play.posting())
+  finish({ partial: '未确认第二个点' })
+  await nextTick()
+  await settleRound()
+  assert(!s.play.posting())
+  s.play.recover()
+  assert.equal(s.calls.filter((c) => c === 'play').length, 1)
+  assert.equal(s.play.expectedMove(), 'h7h9')
+  assert(s.play.armed.value)
+})
+test('重连后重新绑定原窗口，旧的最佳着法失效，不需要重复授权', async (t) => {
+  const s = fixture(t)
+  await s.play.toggle()
+  s.engine.isEngineLoaded.value = false
+  await nextTick()
+  assert(s.play.held.value && s.play.armed.value)
+  await s.suggest('h7h9')
+  s.engine.isEngineLoaded.value = true
+  await settleRound()
+  assert(!s.play.held.value && s.play.armed.value)
+  assert.equal(s.calls.filter((c) => c === 'arm').length, 1)
+  assert.equal(s.calls.filter((c) => c === 'resumeMove').length, 1)
+  assert.deepEqual(s.sent, [])
+  await s.suggest('h7h9')
+  assert.deepEqual(s.sent, ['h7h9'])
+})
+test('等待自动复核时关掉开关，迟来的计时器不能落子', async (t) => {
+  const s = fixture(t, { recheck: () => ({ retry: true, waiting: true }) })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  await s.play.toggle()
+  await settleRound()
+  assert.equal(s.calls.filter((c) => c === 'recheck').length, 1)
+  assert(!s.play.armed.value)
+  assert.deepEqual(s.sent, [])
+})
+test('自动续盘复核按钮时不能发出着法，排除误报后仍可自动走', async (t) => {
+  let checking = true
+  const s = fixture(t, { checkingButton: () => checking })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  assert.deepEqual(s.sent, [])
+  checking = false
+  s.play.recover()
+  await pause(20)
+  assert.deepEqual(s.sent, ['h7h9'])
+})
+test('经典协议在独立帧与原局面不符时仍取消操作', async (t) => {
+  const s = fixture(t, {
+    resilient: false,
+    recheck: () => ({
+      ticket: 'stale',
+      frame: picture(advance(start, 'h7h9')),
+    }),
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  assert(!s.play.armed.value)
+  assert.deepEqual(s.sent, [])
+})
+
+test('已确认棋盘时可以在引擎加载期间开启，握手成功前不能点击', async (t) => {
+  const s = fixture(t)
+  s.engine.isEngineLoaded.value = false
+  await nextTick()
+  await s.play.toggle()
+  assert(s.play.armed.value && s.play.held.value)
+  await s.suggest('h7h9')
+  assert.deepEqual(s.sent, [])
+  s.engine.isEngineLoaded.value = true
+  await settleRound()
+  assert(!s.play.held.value)
+  assert.deepEqual(s.sent, [])
+  await s.suggest('h7h9')
+  assert.deepEqual(s.sent, ['h7h9'])
 })

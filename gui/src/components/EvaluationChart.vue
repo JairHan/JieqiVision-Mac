@@ -1095,6 +1095,7 @@
 
   /* ---------- Utility Functions ---------- */
   import { MATE_SCORE_BASE } from '@/utils/constants'
+  import { mateLabel } from '../scoreView.js'
   const formatYValue = (value: number) => {
     switch (viewMode.value) {
       case 'time':
@@ -1104,12 +1105,7 @@
       case 'evaluation':
       default:
         if (Math.abs(value) >= MATE_SCORE_BASE - 999) {
-          const sign = value > 0 ? '+' : '-'
-          const ply = Math.max(
-            0,
-            MATE_SCORE_BASE - Math.min(MATE_SCORE_BASE - 1, Math.abs(value))
-          )
-          return `${sign}M${ply}`
+          return mateLabel(Math.max(0, MATE_SCORE_BASE - Math.abs(value)), value > 0)
         }
         return Math.round(value).toString()
     }

@@ -8,7 +8,7 @@
       <button v-else @click="loadSelectedEngine">重新加载</button>
       <span v-if="showEvaluationBar && positionEvaluation"
         class="position-score" :class="{advRed:positionEvaluation.redCp>0,advBlack:positionEvaluation.redCp<0}"
-        :title="positionEvaluation.previous?'上一步落子前的局势评分':'当前局面 · 皮卡鱼主线评分'">{{positionEvaluation.text}}</span>
+        :title="positionEvaluation.previous?'上一步落子前的我方得分':'当前局面 · 我方得分'">{{positionEvaluation.text}}</span>
       <span v-if="!following" class="pika-turn" :class="{redturn:sideToMove==='red'}">{{sideToMove==='red'?'红方走棋':'黑方走棋'}}</span>
     </div>
     <div class="button-group pika-actions" v-if="!isHumanVsAiMode && !following">

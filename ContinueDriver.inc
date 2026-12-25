@@ -2,6 +2,7 @@
     ++seriesEpoch;seriesDevice=nil;seriesFocus=nil;
     BOOL active=continueKey!=nil;
     completedButtons=nil;continueKey=nil;continueSteps=nil;continueBusy=NO;
+    lastProbeSequence=matchSequence=0;
     continueIndex=0;matchAt=0;nextCheck=0;awaitingGame=NO;activatedAt=0;
     if(active&&reason.length)[self emit:@"onSeriesOff" value:reason];
     [self releasePanic];
@@ -42,7 +43,13 @@
     if([op isEqual:@"seriesForget"]){
         referenceImage=nil;referenceKey=nil;reply(@YES,nil);return;
     }
-    if(!stream||!latest||suspended||!mirrorID||mirrorPID<=0||
+    // 同一共享流短暂缺帧时保留开关，绝不拿旧缩略图补点。
+    if([op isEqual:@"seriesCheck"]&&stream&&[continueKey isEqual:a[@"key"]]&&
+       [a[@"session"]unsignedIntegerValue]==sourceSession&&(!latest||suspended)){
+        matchAt=0;reply(@{@"state":@"suspended"},nil);return;
+    }
+    // 确认换局只轮换凭据，不取图也不点击；画面刚好暂停时可以安全完成这一步。
+    if(!stream||((!latest||suspended)&&![op isEqual:@"seriesNext"])||!mirrorID||mirrorPID<=0||
        [a[@"session"] unsignedIntegerValue]!=sourceSession){
         reply(nil,@"请先恢复并选择当前游戏窗口");return;
     }
@@ -144,6 +151,7 @@
         if(continueIndex||awaitingGame)continuedCount++;
         if(continueLimit&&continuedCount>=continueLimit){[self stopNext:nil];reply(@NO,nil);return;}
         ++seriesEpoch;[completedButtons removeAllIndexes];
+        lastProbeSequence=matchSequence=0;
         continueIndex=0;matchAt=0;nextCheck=CACurrentMediaTime()+1.2;activatedAt=0;awaitingGame=NO;
         continueKey=NSUUID.UUID.UUIDString;
         continueBusy=NO;
@@ -163,22 +171,29 @@
         awaitingGame=YES;matchAt=0;
         reply(@{@"state":@"done"},nil);return;
     }
-    if(continueBusy||waitingFrame||now<nextCheck){
+    if(continueBusy||waitingFrame||inputInFlight||now<releasedAfter||now<nextCheck){
         reply(@{@"state":@"idle"},nil);return;
     }
     if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
-        matchAt=0;reply(@{@"state":@"front"},nil);return;
+        matchAt=0;lastProbeSequence=0;reply(@{@"state":@"front"},nil);return;
     }
     CGRect rect=visibleBounds(mirrorID,mirrorPID);
 
     const int epoch=version.load();
     NSString *key=continueKey;
+    // 第一遍只用共享流已有图像找候选，避免每隔半秒强制刷新静止棋盘、挤占落子复核。
+    // 只有命中才去等独立新帧。相同采集序号的图像不可能给自己投第二票。
+    const BOOL checking=matchAt>0&&now-matchAt<2.5;
+    if(!checking&&lastProbeSequence==captureSequence&&lastProbeSequence){
+        matchAt=0;reply(@{@"state":@"waiting"},nil);return;
+    }
     continueBusy=YES;
-    [self nextWindowFrame:^(CGImageRef frame,double stamp){
+    WindowFrameReply inspect=^(CGImageRef frame,double stamp){
         if(![self->continueKey isEqual:key]){reply(nil,@"连线状态变化，已取消");return;}
         if(epoch!=self->version.load()||self->paused||!frame||CACurrentMediaTime()-stamp>.85){
-            self->continueBusy=NO;self->matchAt=0;reply(@{@"state":@"waiting"},nil);return;
+            self->continueBusy=NO;self->matchAt=0;self->lastProbeSequence=0;reply(@{@"state":@"waiting"},nil);return;
         }
+        const NSUInteger frameNumber=self->captureSequence;
         // 图像搜索在串行队列完成，主线程只保留最终权限和窗口校验，保证紧急停止不排在模板匹配后。
         NSArray *steps=self->continueSteps;
         NSIndexSet *used=[self->completedButtons copy];
@@ -210,11 +225,17 @@
                     if(epoch!=self->version.load()||self->paused||!self->latest||CACurrentMediaTime()-stamp>.9){
                         self->matchAt=0;reply(@{@"state":@"waiting"},nil);return;
                     }
+                    self->lastProbeSequence=frameNumber;
                     if(!hit.found){self->matchAt=0;reply(@{@"state":@"waiting"},nil);return;}
                     double time=CACurrentMediaTime();
-                    if(!self->matchAt||time-self->matchAt>2.5||matched!=self->matchIndex||
+                    if(self->inputInFlight||time<self->releasedAfter){
+                        self->matchAt=0;self->lastProbeSequence=0;
+                        reply(@{@"state":@"waiting"},nil);return;
+                    }
+                    if(!checking||frameNumber==self->matchSequence||!self->matchAt||time-self->matchAt>2.5||matched!=self->matchIndex||
                        fabs(hit.x-self->matchedPoint.x)>.012||fabs(hit.y-self->matchedPoint.y)>.012){
                         self->matchIndex=matched;self->matchedPoint=CGPointMake(hit.x,hit.y);
+                        self->matchSequence=frameNumber;
                         self->matchAt=time;reply(@{@"state":@"confirming",@"button":@(matched+1)},nil);return;
                     }
                     if(time-self->matchAt<.32){reply(@{@"state":@"confirming",@"button":@(matched+1)},nil);return;}
@@ -225,7 +246,7 @@
                         fabs(rect.size.width*ratio/rect.size.height-1)<.02&&
                         insideSelectedWindow(pt,self->mirrorID)&& !NSEvent.pressedMouseButtons&&
                         !(NSEvent.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift));
-                    if(!ok){self->matchAt=0;reply(@{@"state":@"front"},nil);return;}
+                    if(!ok){self->matchAt=0;self->lastProbeSequence=0;reply(@{@"state":@"front"},nil);return;}
                     // 在图像处理期间若用户已跳转至别的画面，再在最新帧上原位核对一次，不能使用旧坐标。
                     NSDictionary *button=self->continueSteps[matched];
                     if(self->latest!=(__bridge CGImageRef)snapshot&&!ContinueControl::stillMatches(button,self->latest,hit)){
@@ -258,5 +279,10 @@
                 });
             }
         });
-    }];
+    };
+    if(checking){
+        // 若自然送帧已提供间隔足够的第二张图，立即复核，静止时才请求后续帧。
+        if(captureSequence!=matchSequence&&lastCapture-matchAt>=.32&&now-lastCapture<.7)inspect(latest,lastCapture);
+        else [self nextWindowFrame:inspect];
+    }else inspect(latest,now);
 }

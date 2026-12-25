@@ -9,13 +9,15 @@ import Scores from './Scores.vue'
 import Dialogs from './Dialogs.vue'
 import Editor from './Editor.vue'
 import { team, modeTitle, darkCount, notation, side } from './position.js'
-import { labelScore } from './engine.js'
 import './studio.css'
 const api = useStudio()
 provide('studio', api)
 const {
   s,
   prefs,
+  scoreText,
+  scoreTone,
+  mySide,
   pos,
   current,
   variant,
@@ -44,12 +46,11 @@ const tabs = [
 const players = computed(() =>
   s.flipped ? ['red', 'black'] : ['black', 'red'],
 )
+// 色条沿红黑座位排列，数字取我方视角。两者分别计算，避免重复翻转。
 const value = computed(() =>
   score.value ? Math.round(50 + 47 * Math.tanh(score.value.cp / 620)) : 50,
 )
-const desc = computed(() =>
-  score.value ? labelScore(score.value.cp, score.value.mate) : '暂无评分',
-)
+const desc = computed(() => (score.value ? scoreText(score.value) : '暂无评分'))
 const suggestion = computed(() => {
   const m =
     e.fen === current.value.fen
@@ -62,7 +63,7 @@ const phase = computed(
     ({
       ready: '就绪',
       thinking: '计算中',
-      off: '未启动',
+      off: '待命',
       error: '未连接',
       recovering: '重连中',
       booting: '加载中',
@@ -126,7 +127,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             result || (!ui.mode || ui.known ? suggestion : '')
           }}</strong>
           <span class="spacer"></span
-          ><b :class="{ red: score?.cp > 0 }">{{ desc }}</b>
+          ><b :class="scoreTone(score)" title="我方得分">{{ desc }}</b>
         </div>
         <div class="game-board">
           <div class="meter" :class="{ flipped: s.flipped }">
@@ -201,7 +202,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             alt=""
             width="35"
             height="35"
-          /><strong>揭棋识别</strong>
+          /><strong>棋眸</strong><span class="roman-name">QiMou</span>
         </div>
         <div class="seg mode-switch" aria-label="棋种">
           <button
@@ -399,7 +400,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             <div class="game-board">
               <div
                 class="meter"
-                :title="desc + ' · 红方视角'"
+                :title="'我方得分（' + team(mySide) + '） ' + desc"
                 :class="{ flipped: s.flipped }"
               >
                 <div :style="{ height: value + '%' }"></div>
@@ -558,8 +559,8 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
         >
         <span v-else class="ellipsis">{{ s.doc.title }}</span>
         <span class="spacer"></span>
-        <span v-if="score && !s.training"
-          >{{ desc
+        <span v-if="score && !s.training" :class="scoreTone(score)"
+          >{{ score.mate ? desc : '我方得分 ' + desc
           }}<span v-if="score.depth"> · {{ score.depth }} 层</span></span
         >
         <button @click="api.copyFen" title="复制当前局面">

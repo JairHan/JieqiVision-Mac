@@ -2,12 +2,7 @@ import { reactive } from 'vue'
 import { selectedModel } from './models.js'
 import { toFen, legal, moves, parseMove, validate } from './position.js'
 
-export function labelScore(cp, mate = false) {
-  if (cp == null || !Number.isFinite(cp)) return '待分析'
-  if (!cp) return '均势'
-  if (mate) return (cp > 0 ? '红' : '黑') + '胜 M' + (30000 - Math.abs(cp))
-  return (cp > 0 ? '红优 ' : '黑优 ') + Math.abs(cp)
-}
+export { labelScore } from '../scoreView.js'
 export function parseInfo(text, turn) {
   const score = text.match(/\bscore (cp|mate) (-?\d+)/)
   if (!score) return null
@@ -35,7 +30,6 @@ export function parseInfo(text, turn) {
     time: number('time'),
     nps: number('nps'),
     bound: /\b(upper|lower)bound\b/.test(text),
-    label: labelScore(cp, mate),
   }
 }
 
@@ -105,7 +99,9 @@ export function createEngine(native, prefs, events = {}) {
     events.onDisconnect?.(error)
     if (active && !active.done && !queued) queued = active
     active = null
-    if (++bootFailures > 2 || (queued && ++queued.failures > 1)) {
+    // 自动走棋仍获本次窗口授权时，短时连续故障采用退避重连。手动分析保留有限次重试。
+    const exhausted = ++bootFailures > 2 || (queued && ++queued.failures > 1)
+    if (exhausted && !events.keepAlive?.()) {
       complete(queued)
       queued = null
       ui.phase = 'error'
@@ -113,12 +109,21 @@ export function createEngine(native, prefs, events = {}) {
     }
     ui.phase = 'recovering'
     const g = gen
-    timer = setTimeout(() => {
-      if (g === gen && !closed) {
-        ui.restarts++
-        start(queued?.p.variant || variant)
-      }
-    }, 350 * bootFailures)
+    timer = setTimeout(
+      () => {
+        if (g === gen && !closed) {
+          if (exhausted && !events.keepAlive?.()) {
+            complete(queued)
+            queued = null
+            ui.phase = 'error'
+            return
+          }
+          ui.restarts++
+          start(queued?.p.variant || variant)
+        }
+      },
+      Math.min(6000, 350 * bootFailures),
+    )
   }
   function start(variant) {
     if (closed) return
@@ -151,6 +156,25 @@ export function createEngine(native, prefs, events = {}) {
       'setoption name Hash value ' +
         Math.max(16, Math.min(512, Math.round(Number(prefs.hash) || 64))),
     )
+  }
+  // 展示用户选择的引擎与启动进程分开。恢复棋谱、改棋种或设置时不创建空闲子进程。
+  function standby(variant, force = false) {
+    const model = selectedModel(variant, prefs).id
+    if (closed || (!force && ui.variant === variant && ui.model === model))
+      return
+    cancel(true)
+    retire()
+    ++gen
+    active = null
+    bootFailures = 0
+    Object.assign(ui, {
+      phase: 'off',
+      variant,
+      model,
+      id: '',
+      detail: '',
+      since: 0,
+    })
   }
   function wake(variant, force = false) {
     if (closed) return
@@ -329,5 +353,15 @@ export function createEngine(native, prefs, events = {}) {
     clear()
     ui.phase = 'off'
   }
-  return { ui, receive, wake, search, cancel, finishNow, close, clearResult }
+  return {
+    ui,
+    receive,
+    standby,
+    wake,
+    search,
+    cancel,
+    finishNow,
+    close,
+    clearResult,
+  }
 }

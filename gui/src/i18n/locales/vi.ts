@@ -267,10 +267,10 @@ prev.prev - Nước đi trước-trước (hỗ trợ lồng nhau vô hạn)`,
 
   // Hộp thoại về
   about: {
-    title: 'Về JieqiBox',
+    title: 'Về QiMou',
     version: 'Phiên bản',
     description:
-      'Một ứng dụng desktop phân tích và chơi Cờ úp hiện đại được xây dựng với Tauri và Vue 3.',
+      'Giao diện Cờ úp cổ điển của QiMou hỗ trợ chơi ngoại tuyến, nhận diện bàn cờ trong cửa sổ và phân tích thế cờ.',
     author: 'Tác giả',
     license: 'Giấy phép',
     github: 'GitHub',

@@ -262,10 +262,10 @@ prev.prev - 上上步（支持无限嵌套）`,
 
   // 关于对话框
   about: {
-    title: '关于JieqiBox',
+    title: '关于棋眸',
     version: '版本',
     description:
-      '一个现代化的揭棋分析和对弈桌面应用程序，基于 Tauri 和 Vue 3 构建。',
+      '棋眸的经典揭棋界面，支持本地对弈、窗口识别和局面分析。',
     author: '作者',
     license: '许可证',
     github: 'GitHub',

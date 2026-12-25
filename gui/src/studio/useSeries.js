@@ -1,14 +1,15 @@
 import { reactive, watch, onMounted, onUnmounted } from 'vue'
-import { native } from '../native'
 import { loadValue, saveValue } from './library.js'
 
 // 方案可保留，执行授权只对本次已选窗口生效。换窗、暂停、换棋种和紧急停止都取消队列。
 export function useSeries({
+  native,
   s,
   ui,
   control,
   variant,
   gameResult,
+  stopSearch,
   notify,
   event,
   pauseForDialog,
@@ -27,6 +28,7 @@ export function useSeries({
     clicked: [],
     awaiting: false,
     triggered: false,
+    checkingButton: false,
     settling: false,
     diagnostic: null,
     selecting: -1,
@@ -49,9 +51,9 @@ export function useSeries({
     steps: [],
     delay: 900,
     any: true,
-    policy: 2,
+    policy: 3,
     limit: 0,
-    trigger: 'result',
+    trigger: 'button',
     nextSide: 'auto',
   })
   const copy = (v) => JSON.parse(JSON.stringify(v))
@@ -64,6 +66,7 @@ export function useSeries({
     state.reason = reason
     state.awaiting = false
     state.triggered = false
+    state.checkingButton = false
     polling = false
     firstMissing = 0
     state.settling = false
@@ -78,13 +81,16 @@ export function useSeries({
       Array.isArray(obj?.steps) && obj.steps.length > 0 && obj.steps.length <= 6
         ? obj
         : null
-    // 旧方案默认只续一盘，导致刚出现新棋盘就自动关掉。原有图案和点位保留；
-    // 新版默认持续，只有用户在新版主动设定次数时才按次停止。
-    if (state.plan && state.plan.policy !== 2) {
-      if (!state.plan.resume) state.plan.nextSide = 'auto'
-      delete state.plan.resume
-      state.plan.policy = 2
-      state.plan.limit = 0
+    // 旧版默认只检查将死画面。升级后用已录制的按钮处理认输、超时、和棋等情况，
+    // 保留 2.1.2 起用户明确选择的次数、位置、顺序和先手设置。
+    if (state.plan && state.plan.policy !== 3) {
+      if (state.plan.policy !== 2) {
+        if (!state.plan.resume) state.plan.nextSide = 'auto'
+        delete state.plan.resume
+        state.plan.limit = 0
+      }
+      state.plan.policy = 3
+      state.plan.trigger = 'button'
     }
     state.completed = 0
     state.clicked = []
@@ -304,7 +310,7 @@ export function useSeries({
       state.clicked = []
       state.reason =
         state.plan.trigger === 'button'
-          ? '等待指定按钮出现'
+          ? '正在检测续盘按钮'
           : '等待终局或结算画面'
       event(
         state.plan.limit
@@ -338,7 +344,7 @@ export function useSeries({
         key = newKey
         state.reason =
           state.plan.trigger === 'button'
-            ? '等待指定按钮出现'
+            ? '正在检测续盘按钮'
             : '等待下一次结算'
       }
     } catch {
@@ -352,6 +358,7 @@ export function useSeries({
     if (!state.armed) return
     const changed = state.clicked.length > 0
     state.triggered = false
+    state.checkingButton = false
     state.awaiting = false
     state.clicked = []
     firstMissing = 0
@@ -376,7 +383,7 @@ export function useSeries({
       !key
     )
       return
-    if (ui.phase === 'lost') return stop('共享异常，续盘已停止')
+    if (ui.phase === 'lost') return
     if (state.awaiting) return
     const covered = ui.phase === 'covered'
     const missing = ui.phase === 'settling' && ui.unclear > 2
@@ -386,14 +393,16 @@ export function useSeries({
       state.plan.trigger === 'panel' &&
       firstMissing &&
       performance.now() - firstMissing > 1000
-    // 超时与认输结算时棋盘可能毫无变化。只有用户明确选了按图案触发时才独立匹配。
+    // 认输时棋盘和轮次可能都没有变化，默认始终查找已选窗口里的专用按钮。
+    // 仅当用户主动选择保守触发方式时，才额外要求终局或大面积遮挡。
     const byButton = state.plan.trigger === 'button'
     if (
       !gameResult.value &&
       !covered &&
       !extra &&
       !state.triggered &&
-      !byButton
+      !byButton &&
+      !state.checkingButton
     )
       return
     // 新画面已恢复为普通在局状态时，不再用结算模板继续寻找下一个按钮。
@@ -409,15 +418,19 @@ export function useSeries({
       state.reason = '等待确认新棋盘，已暂停本轮剩余点击'
       return
     }
-    if (control.expectedMove() && !gameResult.value) return
+    // 选子和落子之间不能插入续盘点击，等待回读期间仍要检查结算按钮。
+    if (control.posting()) return
     const old = key,
       tag = roundTag
     polling = true
     try {
       const res = await native('seriesCheck', { key: old, session: ui.session })
       if (old !== key || tag !== roundTag || !state.armed) return
+      if (res.state === 'idle') return
+      state.checkingButton = res.state === 'confirming'
       if (res.state === 'clicked') {
         state.triggered = true
+        stopSearch()
         state.clicked.push(res.button)
         control.hold('正在续盘，自动走棋等待新局', true)
         event('续盘已点击第 ' + res.button + ' 个目标')
@@ -430,7 +443,9 @@ export function useSeries({
         state.reason = '请保持游戏窗口在前台且目标无遮挡'
       else if (res.state === 'confirming')
         state.reason = '正在复核目标 ' + res.button
-      else if (res.state === 'waiting') state.reason = '正在查找匹配按钮'
+      else if (res.state === 'waiting')
+        state.reason = state.triggered ? '正在查找下一目标' : '正在检测续盘按钮'
+      else if (res.state === 'suspended') state.reason = '等待原窗口画面恢复'
       else if (res.state === 'done') {
         state.awaiting = true
         state.reason = '等待新棋盘'
@@ -453,7 +468,10 @@ export function useSeries({
   watch(
     () => ui.phase,
     (phase) => {
-      if (phase === 'lost') stop('连接中断，续盘已停止')
+      if (phase === 'lost' && state.armed) {
+        state.checkingButton = false
+        state.reason = '等待原窗口画面恢复'
+      }
     },
   )
   watch(

@@ -1,3 +1,4 @@
+import { labelScore } from '../scoreView.js'
 import { computed, shallowRef } from 'vue'
 import { MATE_SCORE_BASE } from '@/utils/constants'
 
@@ -40,12 +41,7 @@ export function readMainScore(
   // UCI 以搜索根节点的行棋方为正，标记为 mate 0 表示该方已被将死。
   const cp = mate ? (raw > 0 ? 1 : -1) * (MATE_SCORE_BASE - Math.abs(raw)) : raw
   const redCp = blackToMove ? -cp : cp
-  const lead = redCp > 0 ? '红' : '黑'
-  const text = mate
-    ? lead + '胜 M' + Math.abs(raw)
-    : redCp === 0
-      ? '均势 0'
-      : lead + '优 ' + Math.abs(raw)
+  const text = labelScore(redCp, mate)
   return { redCp, mate, text }
 }
 
@@ -84,7 +80,8 @@ export function usePositionEvaluation(game: any) {
     const saved = latest.value
     if (!saved || !game?.generateFen) return null
     const key = positionKey(game.generateFen())
-    if (saved.key === key) return saved
+    const text = labelScore(saved.redCp, saved.mate, game.isBoardFlipped?.value ? 'black' : 'red')
+    if (saved.key === key) return { ...saved, text }
 
     // 本地人机落子后通常不搜玩家的回合，只能展示明确标为“上手”的实际评分。
     // 切换投屏、中局导入及修改暗子池时不沿用其他局面的分数或主线。
@@ -95,7 +92,7 @@ export function usePositionEvaluation(game: any) {
       return null
     const before = i === 1 ? game.initialFen?.value : moves[i - 2]?.fen
     if (!before || saved.key !== positionKey(before)) return null
-    return { ...saved, lines: [], previous: true, text: '上手 ' + saved.text }
+    return { ...saved, lines: [], previous: true, text: '上手 ' + text }
   })
   return { begin, record, clear, shown }
 }

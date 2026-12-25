@@ -49,7 +49,7 @@ function details(e) {
       </p>
       <p v-if="!access.post && access.accessibility" class="smalltext">
         辅助功能已生效，当前进程尚未取得模拟鼠标权限。请按 ⌘Q
-        退出揭棋识别，重新打开并选回游戏窗口。游戏无需退出。
+        退出棋眸，重新打开并选回游戏窗口。游戏无需退出。
       </p>
       <p
         v-else-if="!access.post || (u.route === 'ax' && !access.accessibility)"
