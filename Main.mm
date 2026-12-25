@@ -244,7 +244,7 @@ typedef void (^Reply)(id,NSString *);
 }
 -(void)invalidateEngineMove {
     // 工作台可以在原窗口上重启引擎。只废弃旧搜索的凭据，保留热键和已发送局面的去重记录。
-    if(engineSession){
+    if(engineSession||!engine){
         ++inputEpoch;verifiedKey=nil;verifiedFrame=nil;
     }else [self cancelMove:@"引擎已退出"];
     lastBest=nil;lastFen=nil;acceptingBest=NO;
@@ -606,7 +606,9 @@ typedef void (^Reply)(id,NSString *);
         }else if([cmd hasPrefix:@"go "]){
             acceptingBest=YES;lastBest=nil;
         }else if([cmd isEqual:@"stop"] || [cmd isEqual:@"ucinewgame"] || [cmd isEqual:@"quit"]){
-            acceptingBest=NO;lastBest=nil;
+            // 提前结束当前思考仍需等引擎返回 bestmove。切换局面和取消搜索则撤销旧推荐。
+            BOOL finish=[cmd isEqual:@"stop"]&&[a[@"finish"]boolValue]&&engineSession&&[a[@"session"] isEqual:engineSession];
+            if(!finish){acceptingBest=NO;lastBest=nil;}
         }
         if([cmd hasPrefix:@"go "])eyeTime=nil;
         cmd=Engines::command(profile,cmd);

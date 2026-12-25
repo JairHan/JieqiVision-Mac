@@ -5,11 +5,17 @@ const ready = new Promise<void>((resolve) => {
   if (!windows || host.pywebview?.api) resolve()
   else window.addEventListener('pywebviewready', () => resolve(), { once: true })
 })
-// WebView2 dispatches calls on separate threads. Preserve UCI command order.
+// WebView2 把调用交给不同线程。引擎命令和窗口绑定分别串行，保证换局时先暂停再恢复。
 let engineQueue = Promise.resolve()
+let bindingQueue = Promise.resolve()
 export const native = (op: string, data: any = {}): Promise<any> => {
   if (!windows) return host.webkit.messageHandlers.native.postMessage({ op, ...data })
   const call = () => ready.then(() => host.pywebview.api.request(op, data))
+  if (['arm','holdMove','resumeMove','disarm'].includes(op)){
+    const result=bindingQueue.then(call)
+    bindingQueue=result.catch(()=>{})
+    return result
+  }
   if (!['start', 'send', 'stop'].includes(op)) return call()
   const result = engineQueue.then(call)
   engineQueue = result.catch(() => {})

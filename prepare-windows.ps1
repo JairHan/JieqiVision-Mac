@@ -16,13 +16,27 @@ function Get-VerifiedAsset($Path, $Hash, $Url) {
 
 # Reuse the model pins maintained by the macOS build.
 $models = @{}
-foreach ($line in Get-Content prepare.sh) {
-    if ($line -match '^get_asset vendor/(jieqi|classifier|pieces)\.onnx ([0-9a-f]{64}) (https://\S+)$') {
+foreach ($line in Get-Content -Encoding UTF8 prepare.sh) {
+    if ($line -match '^get_asset vendor/(jieqi|classifier|pieces|pose|xiangqi)\.onnx ([0-9a-f]{64}) (https://\S+)$') {
         $models[$Matches[1]] = $true
         Get-VerifiedAsset "vendor/$($Matches[1]).onnx" $Matches[2] $Matches[3]
     }
 }
-if ($models.Count -ne 3) { throw 'Missing model definitions in prepare.sh' }
+if ($models.Count -ne 5) { throw 'Missing model definitions in prepare.sh' }
+
+$assets = 0
+foreach ($line in Get-Content -Encoding UTF8 prepare.sh) {
+    if ($line -match '^get_asset vendor/([\w.-]+\.(?:nnue|jqn|zip|7z)) ([0-9a-f]{64}) (https://\S+)$') {
+        Get-VerifiedAsset "vendor/$($Matches[1])" $Matches[2] $Matches[3]
+        $assets++
+    }
+}
+if ($assets -ne 5) { throw 'Missing engine assets in prepare.sh' }
+Get-VerifiedAsset vendor/llvm.zip 45145C035D9246E1DE16F1873AA9AFA863D93909F4A8F363E2EB38A04031D3C3 https://github.com/mstorsjo/llvm-mingw/releases/download/20250613/llvm-mingw-20250613-ucrt-x86_64.zip
+if (!(Test-Path vendor/llvm-mingw-20250613-ucrt-x86_64/bin/clang++.exe)) {
+    & tar.exe -xf vendor/llvm.zip -C vendor
+    if ($LASTEXITCODE) { throw 'LLVM-MinGW extraction failed' }
+}
 
 if (!(Test-Path vendor\venv\Scripts\python.exe)) {
     & py -3.14 -m venv vendor\venv
@@ -33,6 +47,9 @@ $python = 'vendor\venv\Scripts\python.exe'
 if ($LASTEXITCODE) { throw 'Python dependency installation failed' }
 & .\windows\build.cmd
 if ($LASTEXITCODE) { throw 'C++ build failed. Install Visual Studio with Desktop development with C++.' }
+
+& $python -X utf8 windows/build_engines.py
+if ($LASTEXITCODE) { throw 'Engine build failed' }
 
 if (Get-Command npm.cmd -ErrorAction SilentlyContinue) {
     & npm.cmd --prefix gui ci --no-audit --no-fund

@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import time
+import threading
 from ctypes import wintypes
 
 from PIL import Image
@@ -79,7 +80,14 @@ def points(frame, grid, move, flipped):
         c, r = ord(move[i])-97, 9-int(move[i+1])
         if flipped:
             c, r = 8-c, 9-r
-        pair.append((round(ox+x+c*dx), round(oy+y+r*dy)))
+        # 普通象棋四角模型提供每个交点的透视坐标。只有与复核网格一致才允许使用。
+        u, v = x+c*dx, y+r*dy
+        if len(frame.get("points", ())) == 90:
+            px, py = frame["points"][r*9+c]
+            if not (abs(px-u) <= .36*dx and abs(py-v) <= .36*dy):
+                raise ValueError("棋盘角度变化过大，等待稳定")
+            u, v = px, py
+        pair.append((round(ox+u), round(oy+v)))
     return pair
 
 
@@ -87,12 +95,54 @@ class Moves:
     def __init__(self, emit):
         self.emit = emit
         self.ready = False
+        self.input_lock = threading.Lock()
+        self.epoch = 0
         self.reset()
         self.fen = self.best = None
         self.searching = False
 
     def reset(self):
-        self.key = self.proof = None
+        self.epoch += 1
+        self.key = self.proof = self.target = self.posted = None
+        self.held = False
+
+    def invalidate_search(self):
+        # 引擎可以独立重启，旧搜索和复核凭据随进程失效，同一窗口的授权与去重记录仍然有效。
+        self.epoch += 1
+        self.proof = self.fen = self.best = None
+        self.searching = False
+
+    def verify_key(self, target, data):
+        if not (self.ready and target and target == self.target and self.key and self.key == data.get("key")):
+            raise ValueError("原窗口授权已结束")
+
+    def round(self, target, data, resume):
+        self.verify_key(target, data)
+        if not resume:
+            self.held = True
+            self.invalidate_search()
+            return True
+        if data.get("side") not in ("red", "black"):
+            raise ValueError("无法确定原窗口下方的颜色")
+        # 仅在用户手动确认轮次时请求焦点，重连和后台检查不改变前台应用。
+        if data.get("focus") and gui.GetForegroundWindow() != target[0]:
+            try:
+                gui.SetForegroundWindow(target[0])
+            except gui.error:
+                pass
+        if self.input_lock.locked() or gui.GetForegroundWindow() != target[0]:
+            return dict(waiting=True)
+        try:
+            size(target)
+        except (ValueError, gui.error):
+            return dict(waiting=True)
+        self.verify_key(target, data)
+        self.invalidate_search()
+        if data.get("newGame"):
+            self.posted = None
+        self.side = "w" if data["side"] == "red" else "b"
+        self.held = False
+        return dict(ready=True)
 
     def hotkey(self, closed):
         if not user.RegisterHotKey(None, 1, 0x4003, 0xBE):
@@ -133,20 +183,38 @@ class Moves:
                 pass
         if gui.GetForegroundWindow() != target[0]:
             raise ValueError("无法激活投屏，请还原窗口并重试")
+        self.target = target
         self.key = secrets.token_hex(16)
         return self.key
 
     def check(self, target, data):
-        if not (target and self.key and self.key == data["key"] and self.fen
+        self.verify_key(target, data)
+        if not (not self.held and self.fen
                 and self.fen == data["fen"] and self.fen.split()[1:2] == [self.side]
                 and self.best == data["move"] and re.fullmatch("[a-i][0-9][a-i][0-9]", self.best)
                 and gui.GetForegroundWindow() == target[0]):
             raise ValueError("局面或前台窗口已变化，已停止")
 
     def play(self, target, data):
+        # WebView2 调用可以并发。复核凭据只消费一次，急停和切换窗口无需等待落子间隔。
+        self.verify_key(target, data)
+        with self.input_lock:
+            self.verify_key(target, data)
+            if self.posted and data["fen"] == self.posted:
+                return True
+            try:
+                self._send_pair(target, data)
+                return True
+            except (ValueError, gui.error) as exc:
+                self.verify_key(target, data)
+                if data["fen"] == self.posted:
+                    return dict(partial="选子已发出，正在等待投屏回读")
+                return dict(defer=str(exc))
+
+    def _send_pair(self, target, data):
         self.check(target, data)
         proof, self.proof = self.proof, None
-        if not proof or proof[0] != data["ticket"] or time.monotonic()-proof[1] > .8:
+        if not proof or proof[0] != data["ticket"] or time.monotonic()-proof[1] > .8 or proof[3] != self.epoch:
             raise ValueError("复核已过期")
         frame = proof[2]
         pair = points(frame, data["grid"], data["move"], data["flipped"])
@@ -170,12 +238,17 @@ class Moves:
             raise ValueError("棋盘不在同一控件内")
         for i, point in enumerate(pair):
             if i:
-                time.sleep(.21)
+                time.sleep(min(550, max(160, int(data.get("gap", 210)))) / 1000)
             child, pos = locate(point)
             if (child, pos) != controls[i]:
                 raise ValueError("投屏已变化")
             self.check(target, data)
+            if proof[3] != self.epoch:
+                raise ValueError("棋盘或引擎已变化")
             gui.PostMessage(child, win32con.WM_MOUSEMOVE, 0, pos)
             gui.PostMessage(child, win32con.WM_LBUTTONDOWN, 1, pos)
-            time.sleep(.042)
-            gui.PostMessage(child, win32con.WM_LBUTTONUP, 0, pos)
+            self.posted = data["fen"]
+            try:
+                time.sleep(.042)
+            finally:
+                gui.PostMessage(child, win32con.WM_LBUTTONUP, 0, pos)

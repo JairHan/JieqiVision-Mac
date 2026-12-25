@@ -495,7 +495,12 @@ export function useSeries({
   watch(
     () => s.modal,
     (modal) => {
-      if (modal && (state.armed || state.arming))
+      // 查阅日志或帮助时由 poll 暂停操作。关闭后仍在原窗口，不需要重新开启。
+      if (
+        modal &&
+        !['help', 'log', 'fen'].includes(modal) &&
+        (state.armed || state.arming)
+      )
         stop('打开设置或编辑界面，已停止续盘')
     },
   )

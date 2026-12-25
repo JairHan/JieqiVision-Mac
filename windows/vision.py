@@ -57,7 +57,7 @@ def result_screen(crop, grid, boxes, width):
 def has_board_evidence(frame):
     # A manually selected region persists after a match. The lobby illustration
     # triggers the outline model (-1) even though no real pieces are visible.
-    return "grid" in frame and (frame["jj"]["solid"] >= 5 or any(
+    return "grid" in frame and (frame.get("jj", {}).get("solid", 0) >= 5 or any(
         k >= 5 and confidence >= .5 for k, confidence, *_ in frame["boxes"]))
 
 
@@ -127,7 +127,7 @@ class Detector:
                         descriptor = np.rint(255*cells.mean((1, 3))).astype(int).ravel().tolist()
             yield b + [int(scores.argmax()), float(scores.max()), scores.tolist(), red, black, descriptor]
 
-    def scan(self, image, rect=()):
+    def scan(self, image, rect=(), skin=0):
         width, height = image.size
         bounds = ([a*b for a, b in zip(rect, image.size*2)] if rect
                   else board(self.predict(image)))
@@ -151,6 +151,8 @@ class Detector:
             raise RuntimeError("无法读取棋盘像素")
         if solid == -1:
             return {"error": "当前是结算页，等待新对局", "covered": True}
+        if skin == 1:
+            solid = 0
         frame = dict(grid=grid, source=[left, top, width, height], boxes=boxes, outline=[],
                      jj=dict(solid=solid, fit=fit.tolist(), squares=squares.tolist()))
         if solid < 5 or any(k >= 0 and (s < 620 or lead < 90 or wood < 30)
@@ -162,3 +164,58 @@ class Detector:
             else:
                 frame.update(generic)
         return frame
+
+    def layout(self, image, rect=()):
+        """Locate four intersections and classify the 90 squares (LayoutReader.hpp)."""
+        if not hasattr(self, "pose"):
+            self.pose = session("pose", 3)
+            self.standard = session("xiangqi", 3)
+
+        def infer(model, patch):
+            data = np.array(patch, np.float32)
+            data -= np.array([123.675, 116.28, 103.53], np.float32)
+            data /= np.array([58.395, 57.12, 57.375], np.float32)
+            return model.run(None, {model.get_inputs()[0].name: data.transpose(2, 0, 1)[None]})
+
+        missing = {"error": "没有定位到完整象棋棋盘，请框选四个角上的交点"}
+        size = np.array(image.size)
+        if rect:
+            x, y, w, h = np.array(rect) * np.tile(size, 2)
+            quad = np.array([[x, y], [x+w, y], [x, y+h], [x+w, y+h]])
+        else:
+            scale = max(image.size)*1.25
+            left, top = (size-scale)/2
+            patch = image.transform((256, 256), Image.Transform.AFFINE,
+                                    (scale/256, 0, left, 0, scale/256, top), Image.Resampling.BILINEAR)
+            axes = infer(self.pose, patch)
+            quad = np.stack([a.reshape(4, 512).argmax(1) for a in axes], axis=1)
+            quad = size/2 + (quad-256)*scale/512
+            quad = quad[quad[:, 1].argsort()]
+            quad = np.vstack([row[row[:, 0].argsort()] for row in np.split(quad, 2)])
+        a, b, c, d = quad
+        x, y = (a[0]+c[0])/2, (a[1]+b[1])/2
+        w, h = (b[0]+d[0])/2-x, (c[1]+d[1])/2-y
+        if (quad < 0).any() or (quad > size).any() or w < 96 or h < 108 or not .62 <= w/h <= 1.19:
+            return missing
+        skew = max(abs(a[0]-c[0])/w, abs(b[0]-d[0])/w, abs(a[1]-b[1])/h, abs(c[1]-d[1])/h)
+        if skew > .19:
+            return missing
+        g, k = np.linalg.solve(np.column_stack((b-d, c-d)), a-b-c+d)
+        matrix = np.array([[*(b-a+g*b), g], [*(c-a+k*c), k], [*a, 1]]).T
+        crop = matrix @ np.array([[400/280/350, 0, -25.5/350], [0, 450/315/400, -25.5/400], [0, 0, 1]])
+        patch = image.transform((280, 315), Image.Transform.PERSPECTIVE,
+                                (crop/crop[2, 2]).ravel()[:8], Image.Resampling.BILINEAR)
+        scores = infer(self.standard, patch)[0].reshape(90, 16)
+        labels = [0, 0, 31, 27, 30, 32, 29, 28, 33, 9, 5, 8, 10, 7, 6, 11]
+        layout, boxes, points = [], [], []
+        for i, row in enumerate(scores):
+            first, second = map(int, row.argsort()[-2:][::-1])
+            score = float(row[first])
+            layout.append([first, score, second, float(row[second])])
+            u, v, z = matrix @ [i%9/8, (i//9)/9, 1]
+            points.append([u/z, v/z])
+            if first > 1:
+                boxes.append([labels[first], score, u/z, v/z, w/9, h/10])
+        return dict(grid=[x, y, w, h], source=[0, 0, *image.size], layout=layout,
+                    boxes=boxes, points=points, skew=skew, pieces=len(boxes),
+                    kings=sum(row[0] in (2, 9) for row in layout))

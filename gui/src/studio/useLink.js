@@ -7,7 +7,7 @@ import {
   onMounted,
   onUnmounted,
 } from 'vue'
-import { native } from '../native'
+import { native, windows } from '../native'
 import { decode } from '../vision.js'
 import { useSeries } from './useSeries.js'
 import { useWindowPlay } from '../useWindowPlay.js'
@@ -276,6 +276,8 @@ export function useLink({
           ui.region &&
           ui.currentProfile &&
           !v &&
+          !control.armed.value &&
+          !control.arming.value &&
           !series.state.armed &&
           !series.state.plan &&
           !gameResult.value
@@ -400,7 +402,8 @@ export function useLink({
       event('已校正滑动中的落点')
       refresh()
     } else if (outcome.kind === 'repair') {
-      control.hold('局面已修正，正在复核棋盘', false, true)
+      // 棋子身份纠正并不能证明已经走子，保留尚未回读的落子请求。
+      control.hold('局面已修正，正在复核棋盘')
       state.value = v
       append(s.doc, {
         label: outcome.message,
@@ -649,6 +652,11 @@ export function useLink({
         control.off()
         await syncReader()
       }
+      if (windows && op === 'pick') {
+        ui.choices = await native('pick')
+        if (!ui.choices.length) notify('没有可选窗口，请先打开游戏或投屏')
+        return
+      }
       await native(op)
     })
   }
@@ -884,6 +892,11 @@ export function useLink({
     actionable,
     syncReader,
     switchVariant,
+    follow: (id) =>
+      safe(async () => {
+        ui.choices = null
+        await native('follow', { id })
+      }),
     action,
     stop,
     pause,

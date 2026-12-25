@@ -7,18 +7,28 @@
 #include <sys/mman.h>
 #endif
 
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 namespace jq {
+#ifdef _WIN32
+inline void* alloc_aligned(std::size_t align, std::size_t size) { return _aligned_malloc(size, align); }
+inline void free_aligned(void* ptr) { _aligned_free(ptr); }
+#else
+inline auto alloc_aligned = std::aligned_alloc;
+inline auto free_aligned = std::free;
+#endif
 
 // Zeroed block of at least `bytes`, aligned to 64. A block of half a megabyte or more is aligned to 2 MB, padded to a
 // multiple of 2 MB and offered to the kernel as transparent huge pages (Linux keeps them in "madvise" mode by
 // default): a probe into a table of hundreds of megabytes then costs a cache miss, not a cache miss plus a page walk.
-// Release with std::free.
+// Release with free_aligned.
 inline void* alloc_large(std::size_t bytes) {
     constexpr std::size_t LargePageSize = std::size_t(2) << 20;
     const bool big = bytes >= LargePageSize / 4;
     const std::size_t align = big ? LargePageSize : 64;
     const std::size_t size = ((bytes ? bytes : 1) + align - 1) / align * align;
-    void* p = std::aligned_alloc(align, size);
+    void* p = alloc_aligned(align, size);
     if (!p) return nullptr;
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
     if (big) madvise(p, size, MADV_HUGEPAGE);

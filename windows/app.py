@@ -10,7 +10,6 @@ import secrets
 import subprocess
 import threading
 import time
-import webbrowser
 
 from PIL import Image, ImageGrab, ImageOps
 import webview
@@ -19,6 +18,7 @@ import win32con
 import win32gui
 
 import capture
+from profiles import Profile
 from samples import HOME, Samples
 from vision import Detector, VENDOR, has_board_evidence
 
@@ -34,44 +34,54 @@ class Engine:
         self.emit = emit
         self.moves = moves
         self.proc = None
+        self.profile = None
 
     def stop(self):
-        self.moves.reset()
-        self.moves.command("quit")
+        self.moves.invalidate_search()
         proc, self.proc = self.proc, None
         if proc and proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=3)
 
-    def start(self):
+    def start(self, model, variant, session):
         self.stop()
-        self.proc = subprocess.Popen([str(VENDOR / "PikaJieQi.exe")], cwd=VENDOR,
+        self.profile = Profile(model, variant, session)
+        binary = VENDOR / self.profile.binary
+        self.proc = subprocess.Popen([str(binary)], cwd=binary.parent,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             encoding="utf8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
-        background(self.read, self.proc)
+        background(self.read, self.proc, self.profile)
 
-    def read(self, proc):
+    def read(self, proc, profile):
         with proc.stdout, proc.stdin:
             for line in proc.stdout:
                 if self.proc is not proc:
                     return
-                line = line.strip()
+                line = profile.response(line.strip())
                 if line and not line.startswith(("option name Debug Log File ", "option name EvalFile ")):
                     self.moves.result(line)
-                    self.emit("onPikaLine", line)
+                    self.emit("onStudioEngine", dict(id=profile.session, text=line))
         if self.proc is proc:
-            self.moves.reset()
-            self.emit("onPikaExit", 1)
+            self.moves.invalidate_search()
+            self.emit("onStudioEngine", dict(id=profile.session, exited=True))
 
-    def send(self, cmd):
+    def send(self, cmd, finish=False):
         if (len(cmd) > 65536 or re.search(r"[\r\n\0]", cmd)
                 or not re.match(r"^(uci|ucinewgame|isready|quit|go|stop|position|setoption|ponderhit|banmoves)( |$)", cmd)
                 or re.match(r"setoption\s+name\s+(Debug\s+Log\s+File|EvalFile)", cmd, re.I)):
             raise ValueError("无效引擎指令")
         if not self.proc or self.proc.poll() is not None:
             raise ValueError("引擎已停止")
-        self.moves.command(cmd)
-        self.proc.stdin.write(cmd+"\n")
+        if cmd.startswith("setoption ") and not re.fullmatch(
+                r"setoption name (Threads|Hash|MultiPV) value [0-9]{1,3}", cmd):
+            raise ValueError("无效引擎设置")
+        wire = self.profile.command(cmd)
+        if not wire:
+            return
+        # 主动收束思考的 stop 仍需接收当前 bestmove，用于独立复核和落子。
+        if not (cmd == "stop" and finish):
+            self.moves.command(cmd)
+        self.proc.stdin.write(wire+"\n")
         self.proc.stdin.flush()
 
 
@@ -84,6 +94,8 @@ class Host:
         self.samples = Samples()
         self.choices = {}
         self.scanner = None
+        self.skin, self.hz = 0, 3
+        self.source_id = self.sequence = 0
         self.scan_lock = threading.Lock()
         self.version = 0
         self.recent = deque(maxlen=4)
@@ -95,13 +107,14 @@ class Host:
 
     def change(self, target=None, image=None, label=""):
         self.version += 1
+        self.source_id += 1
         self.moves.reset()
         self.target, self.latest = target, image
         self.paused, self.rect = False, ()
         self.recent.clear()
         if hasattr(self, "window"):
             state = "live" if target else "image" if image else "off"
-            self.emit("onScanStatus", dict(state=state, label=label,
+            self.emit("onScanStatus", dict(state=state, label=label, session=self.source_id,
                       message="正在识别…" if state != "off" else ""))
             self.wake.set()
 
@@ -109,14 +122,16 @@ class Host:
         with self.scan_lock:
             if not self.scanner:
                 self.scanner = Detector()
-            return self.scanner.scan(image, rect)
+            if self.skin == 3:
+                return self.scanner.layout(image, rect)
+            return self.scanner.scan(image, rect, self.skin)
 
     def loop(self):
         previous = None
         burst_until = 0
         while not self.closed.is_set():
             # Sample more often during moves to catch short-lived reveals.
-            interval = .06 if time.monotonic() < burst_until else .32
+            interval = .06 if time.monotonic() < burst_until else 1 / self.hz
             if not self.wake.wait(interval if self.target and not self.paused else None):
                 if not self.target:
                     continue
@@ -133,7 +148,7 @@ class Host:
                 if version != self.version or self.paused:
                     continue
                 if target and has_board_evidence(frame):
-                    if frame["jj"]["solid"] >= 5:
+                    if frame.get("jj", {}).get("solid", 0) >= 5:
                         signature = tuple((s[0], s[6]) for s in frame["jj"]["squares"])
                         now = time.monotonic()
                         if signature != previous and now >= burst_until + .4:
@@ -145,6 +160,8 @@ class Host:
                                        min(image.height, oy+round(y+1.08*h))))
                     frame["sampleID"] = secrets.token_hex(10)
                     self.recent.append((frame, crop))
+                self.sequence += 1
+                frame.update(session=self.source_id, sequence=self.sequence)
                 self.emit("onScanBoxes", frame)
             except Exception as error:
                 if version == self.version:
@@ -152,6 +169,7 @@ class Host:
 
     def close(self):
         self.closed.set()
+        self.moves.reset()
         self.wake.set()
         self.engine.stop()
 
@@ -159,17 +177,21 @@ class Host:
         if self.closed.is_set():
             raise ValueError("程序已退出")
         if op == "start":
-            self.engine.start()
+            self.engine.start(data["model"], data["variant"], data["session"])
+        elif op in ("send", "stop") and (not self.engine.profile or data.get("session") != self.engine.profile.session):
+            if op == "stop":
+                return
+            raise ValueError("引擎会话已切换")
         elif op == "stop":
             self.engine.stop()
         elif op == "send":
-            self.engine.send(data["text"])
-        elif op in ("copy", "paste"):
+            if data.get("finish") and data["text"] == "stop":
+                self.engine.send("stop", finish=True)
+            else:
+                self.engine.send(data["text"])
+        elif op == "copy":
             win32clipboard.OpenClipboard(self.window.native.Handle.ToInt64())
             try:
-                if op == "paste":
-                    return (win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
-                            if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT) else "")
                 win32clipboard.EmptyClipboard()
                 win32clipboard.SetClipboardText(data["text"], win32con.CF_UNICODETEXT)
             finally:
@@ -180,12 +202,33 @@ class Host:
             if not path:
                 return ""
             path = Path(path if isinstance(path, str) else path[0])
-            text = data["text"]
-            path.write_bytes(base64.b64decode(text.split(",")[-1]) if data["png"] else text.encode())
+            path.write_text(data["text"], encoding="utf8", newline="")
             return str(path)
-        elif op == "url":
-            if data["url"].startswith("https://"):
-                webbrowser.open(data["url"])
+        elif op == "reader":
+            self.hz = min(20, max(1, float(data["hz"])))
+            if self.skin != data["skin"]:
+                self.moves.reset()
+                self.version += 1
+                self.skin = data["skin"]
+                self.wake.set()
+        elif op == "compact":
+            # Resize and set TopMost on the WinForms UI thread.
+            from System import Action
+            from System.Drawing import Size
+            form = self.window.native
+
+            def resize():
+                if data["value"]:
+                    self.previous_bounds = form.Bounds
+                    self.previous_min = form.MinimumSize
+                    form.MinimumSize = Size(340, 480)
+                    form.TopMost = True
+                    self.window.resize(420, 640)
+                elif hasattr(self, "previous_bounds"):
+                    form.TopMost = False
+                    form.MinimumSize = self.previous_min
+                    form.Bounds = self.previous_bounds
+            form.BeginInvoke(Action(resize))
         elif op == "pick":
             self.moves.reset()
             self.choices = capture.targets()
@@ -250,16 +293,32 @@ class Host:
             return self.moves.arm(self.target, data["side"])
         elif op == "disarm":
             self.moves.reset()
+        elif op in ("holdMove", "resumeMove"):
+            return self.moves.round(self.target, data, op == "resumeMove")
         elif op == "recheck":
-            self.moves.check(self.target, data)
-            started = time.monotonic()
-            frame = self.scan(capture.grab(self.target), self.rect)
-            self.moves.check(self.target, data)
+            target, epoch = self.target, self.moves.epoch
+            self.moves.verify_key(target, data)
+            if self.moves.posted and self.moves.posted == data["fen"]:
+                return dict(sent=True)
+            if win32gui.GetForegroundWindow() != target[0]:
+                return dict(retry=True, waiting=True, reason="等待原投屏回到前台")
+            if self.moves.held or self.moves.fen != data["fen"] or self.moves.best != data["move"]:
+                return dict(retry=True, rebind=True, reason="引擎着法已过期")
+            try:
+                self.moves.check(target, data)
+                started = time.monotonic()
+                frame = self.scan(capture.grab(target), self.rect)
+                self.moves.check(self.target, data)
+            except (ValueError, win32gui.error):
+                self.moves.verify_key(self.target, data)
+                return dict(retry=True, reason="等待原窗口恢复")
+            if epoch != self.moves.epoch or frame.get("error"):
+                return dict(retry=True, reason="等待清晰的新棋盘")
             ticket = secrets.token_hex(16)
-            self.moves.proof = (ticket, started, frame)
+            self.moves.proof = (ticket, started, frame, epoch)
             return dict(frame=frame, ticket=ticket)
         elif op == "play":
-            self.moves.play(self.target, data)
+            return self.moves.play(self.target, data)
         else:
             raise ValueError("未知操作")
         return True

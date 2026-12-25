@@ -984,6 +984,9 @@ namespace {
 
                 pos.undo_move(move);
 
+                if (Threads.stop.load(std::memory_order_relaxed))
+                    return VALUE_ZERO;
+
                 if (value >= probCutBeta)
                 {
                     // Save ProbCut data into transposition table
@@ -1680,6 +1683,13 @@ dark_undo:
     }
 
     Thread* thisThread = pos.this_thread();
+    // Revealing a dark piece can restart quiescence at depth zero. Poll here
+    // too, since a whole subtree can run without returning to search().
+    if (thisThread == Threads.main())
+        static_cast<MainThread*>(thisThread)->check_time();
+    if (Threads.stop.load(std::memory_order_relaxed))
+        return VALUE_ZERO;
+
     bestMove = MOVE_NONE;
     ss->inCheck = pos.checkers();
     moveCount = 0;
@@ -1860,6 +1870,8 @@ dark_undo:
               tryTypeTimes++;
               SC.append(pos.piece_on(to_sq(move)), vTmp, typecount);
               pos.setDark();
+              if (Threads.stop.load(std::memory_order_relaxed))
+                  break;
           }
           if (tryTypeTimes == 0) {
               pos.undo_move(move);
@@ -1875,6 +1887,10 @@ dark_undo:
           value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha, depth - 1);
       }
       pos.undo_move(move);
+
+      // Never store an interrupted child's result in the transposition table.
+      if (Threads.stop.load(std::memory_order_relaxed))
+          return VALUE_ZERO;
 
       assert(value > -VALUE_INFINITE && value < VALUE_INFINITE);
 
@@ -2070,6 +2086,11 @@ void MainThread::check_time() {
   {
       lastInfoTime = tick;
       dbg_print();
+      // A single deep MultiPV iteration can take longer than the UI watchdog.
+      // Report actual progress without inventing a new score or principal line.
+      if ((Limits.depth || Limits.infinite) && elapsed >= 5000 && !Threads.stop)
+          sync_cout << "info nodes " << Threads.nodes_searched()
+                    << " time " << elapsed << sync_endl;
   }
 
   // We should not stop pondering until told so by the GUI

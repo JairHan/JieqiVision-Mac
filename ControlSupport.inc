@@ -50,7 +50,15 @@
     dispatch_async(inputQueue,^{
         @autoreleasepool {
             CGImageRef frame=guard==self->inputEpoch.load()?AndroidInput::copyScreenshot(device,focus):nullptr;
-            if(!frame){asyncMain(^{reply(nil,@"手机窗口变化或无法获取手机画面，未触控");});return;}
+            if(!frame){
+                // 截图传输偶尔超时；必须确认仍是同一设备、同一前台应用才按临时缺帧处理。
+                BOOL same=guard==self->inputEpoch.load()&&[AndroidInput::focus(device) isEqual:focus];
+                asyncMain(^{
+                    if(same&&guard==self->inputEpoch.load())reply(@{@"retry":@YES,@"waiting":@YES,@"reason":@"等待手机新画面"},nil);
+                    else reply(nil,@"手机窗口或连接已改变，未触控");
+                });
+                return;
+            }
             dispatch_async(self->inference,^{
                 @autoreleasepool {
                     NSDictionary *fresh=nil;

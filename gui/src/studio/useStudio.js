@@ -1,6 +1,6 @@
 import { scoreFor, labelScore } from '../scoreView.js'
 import { computed, reactive, watch, onMounted, onUnmounted } from 'vue'
-import { native } from '../native'
+import { native, windows } from '../native'
 import {
   initial,
   toFen,
@@ -77,6 +77,7 @@ export function useStudio() {
       mode: 'time',
       ms: 1100,
       depth: 16,
+      autoDepthMs: 5000,
       pv: 3,
       auto: true,
       reviewMs: 450,
@@ -384,6 +385,18 @@ export function useStudio() {
     }
     if ((player || link.control.armed.value) && settings.mode === 'infinite')
       settings.mode = 'time'
+    if (
+      link.control.armed.value &&
+      p.turn === link.control.side.value &&
+      !link.ui.estimated
+    ) {
+      // 只在托管我方时限定思考时间。固定深度可能长时间没有完整主线，不能无限等待。
+      // 固定用时先让引擎自行结束，超过给定时长一秒再请求交回当前最佳着法。
+      settings.finishMs =
+        settings.mode === 'depth'
+          ? prefs.autoDepthMs
+          : Number(settings.ms) + 1000
+    }
     if (player && s.playClock.active) {
       settings.mode = 'time'
       settings.ms = Math.min(
@@ -1243,6 +1256,39 @@ export function useStudio() {
   const scoreTone = (score) =>
     myScore(score) > 0 ? 'good' : myScore(score) < 0 ? 'danger' : ''
   function hotkey(e) {
+    if (
+      windows &&
+      e.ctrlKey &&
+      !e.altKey &&
+      !e.repeat &&
+      !s.modal &&
+      !s.pending &&
+      !e.target.closest?.('input,textarea,select,[contenteditable]')
+    ) {
+      const key = e.key.toLowerCase()
+      const actions = {
+        n: menu[0],
+        u: menu[1],
+        s: menu[2],
+        e: edit,
+        f: menu[4],
+        k: toggleSearch,
+        ',': menu[6],
+        l: () => link.action('pick'),
+        o: () => link.action('photo'),
+        i: () => link.action('clip'),
+        '.': link.stop,
+      }
+      const fn = e.shiftKey ? key === 'm' && compact : actions[key]
+      if (
+        fn &&
+        (!s.compact || [compact, link.stop, menu[4], toggleSearch].includes(fn))
+      ) {
+        e.preventDefault()
+        fn()
+        return
+      }
+    }
     if (e.key === 'Escape') {
       if (s.pending) s.pending = null
       else if (s.preview) hidePreview()
@@ -1314,6 +1360,7 @@ export function useStudio() {
     compact,
   ]
   function legacy() {
+    if (windows) return
     persist()
     engine.close()
     link.stop()

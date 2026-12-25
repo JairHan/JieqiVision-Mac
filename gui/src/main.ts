@@ -62,9 +62,9 @@ const vuetify = createVuetify({
   },
 })
 
-// WebView2 宿主只实现了经典揭棋界面的引擎回调、窗口选择和采样协议。
-const classic = windows || sessionStorage.getItem('jq-classic')==='1'
-const app = createApp(classic?App:Studio)
+// 经典工具只在 Mac 端手动打开，默认工作台使用按棋种隔离的分析会话。
+const classic = !windows && sessionStorage.getItem('jq-classic') === '1'
+const app = createApp(classic ? App : Studio)
 
 // Initialize i18n
 app.use(i18n)
@@ -74,12 +74,16 @@ app.use(vuetify)
 
 // Initialize panel manager
 if (classic) usePanelManager().initialize()
-// 只有 Mac 宿主支持双棋界面的多引擎会话，Windows 不显示无法使用的切换入口。
+// 只在经典界面显示返回双棋工作台的入口。
 if (classic && !windows) {
-  const back=document.createElement('button')
-  back.textContent='返回双棋'
-  back.style.cssText='position:fixed;left:12px;bottom:10px;z-index:1990;padding:6px 12px;background:#086851;color:white;font-size:13px;border-radius:8px'
-  back.onclick=()=>{sessionStorage.removeItem('jq-classic'); location.reload()}
+  const back = document.createElement('button')
+  back.textContent = '返回双棋'
+  back.style.cssText =
+    'position:fixed;left:12px;bottom:10px;z-index:1990;padding:6px 12px;background:#086851;color:white;font-size:13px;border-radius:8px'
+  back.onclick = () => {
+    sessionStorage.removeItem('jq-classic')
+    location.reload()
+  }
   document.body.appendChild(back)
 }
 

@@ -34,12 +34,12 @@ export function useWindowPlay({
     held = ref(false),
     arming = ref(false),
     message = ref(''),
-    needsPermission = ref(false)
+    needsPermission = ref(false),
+    waitingForReceipt = ref(false)
   let key = '',
     generation = 0,
     expected = '',
     confirmTimer = 0,
-    receiptLate = false,
     retryTimer = 0,
     retryLevel = 0,
     posting = false,
@@ -83,7 +83,7 @@ export function useWindowPlay({
   }
   function clearReceipt() {
     clearTimeout(confirmTimer)
-    receiptLate = false
+    waitingForReceipt.value = false
     expected = ''
   }
   // 只有原生层能证明还没有选子时才重新复核。退避期间不重复计算，也不持有旧点击凭据。
@@ -104,15 +104,15 @@ export function useWindowPlay({
     const since = performance.now()
     const poll = () => {
       if (session !== generation || expected !== move) return
-      if (!receiptLate && performance.now() - since >= 4200) {
+      if (!waitingForReceipt.value && performance.now() - since >= 4200) {
         // 超时仅放宽跟随器的首着约束。只有另一条经验证的合法路径或新局能释放发送锁。
-        receiptLate = true
+        waitingForReceipt.value = true
         message.value = '投屏回读较慢 · 正在同步 ' + move + '，不会重复点击'
         record(message.value)
       }
       if (!resilient) return
       if (!checkingButton() && !posting) native('retry').catch(() => {})
-      confirmTimer = setTimeout(poll, receiptLate ? 2500 : 1100)
+      confirmTimer = setTimeout(poll, waitingForReceipt.value ? 2500 : 1100)
     }
     confirmTimer = setTimeout(poll, resilient ? 1100 : 4500)
   }
@@ -313,7 +313,7 @@ export function useWindowPlay({
     }
     if (expected) {
       if (first.uci !== expected || turn.value !== side.value) {
-        if (resilient && receiptLate)
+        if (resilient && waitingForReceipt.value)
           hold('已确认不同的合法着法，正在同步', false, true)
         else off('投屏着法与预期不符，请核对棋盘')
         return
@@ -528,11 +528,12 @@ export function useWindowPlay({
     allowed,
     hint,
     needsPermission,
+    waitingForReceipt,
     off,
     toggle,
     changed,
     expectedMove: () => expected,
-    expectedForFollow: () => (receiptLate ? '' : expected),
+    expectedForFollow: () => (waitingForReceipt.value ? '' : expected),
     posting: () => !!posting,
     // 只由工作台在同一已授权连线内调用，补回被动画或异步回调错过的响应。
     recover() {

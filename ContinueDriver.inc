@@ -259,7 +259,12 @@
                         if(![self->continueKey isEqual:key]){reply(nil,@"续盘已取消");return;}
                         self->continueBusy=NO;
                         if(!sent){
-                            NSString *error=self->seriesDevice?@"手机按钮或前台窗口未通过复核，已停止续盘":@"未能发送续盘点击，已停止";
+                            // 鼠标方式返回失败表示事件未创建，仍须重新匹配两帧。手机触控结果不明时不重发。
+                            if(!self->seriesDevice){
+                                self->lastProbeSequence=0;self->nextCheck=CACurrentMediaTime()+.6;
+                                reply(@{@"state":@"confirming",@"button":@(matched+1)},nil);return;
+                            }
+                            NSString *error=@"手机按钮或前台窗口未通过复核，已停止续盘";
                             [self cancelMove:@"续盘点击失败，请核对窗口后重新开启走棋"];
                             [self stopNext:error];reply(nil,error);return;
                         }
