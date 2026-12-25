@@ -22,6 +22,8 @@ const {
   e,
   engine,
   evalOf: score,
+  opponentTurn,
+  skippedOpponent,
   current,
   pos,
   result,
@@ -51,12 +53,6 @@ const active = computed(() => e.phase === 'thinking' || e.phase === 'stopping')
 const metrics = computed(
   () => score.value || (active.value ? e.progress : {}),
 )
-const thinkingTime = computed(() => {
-  const tenths = e.fen === current.value.fen ? Math.floor(e.elapsedMs / 100) : 0
-  const minutes = String(Math.floor(tenths / 600)).padStart(2, '0')
-  const seconds = String(Math.floor(tenths / 10) % 60).padStart(2, '0')
-  return `${minutes}:${seconds}.${tenths % 10}`
-})
 const moveOf = computed(() =>
   e.fen === current.value.fen ? e.best || e.pv[0]?.pv[0] : score.value?.move,
 )
@@ -91,9 +87,11 @@ const heading = computed(
           ? '引擎加载中'
           : active.value
             ? '正在计算…'
-            : check.value
-              ? '应将'
-              : '等待分析')),
+            : skippedOpponent.value
+              ? '等待我方走棋'
+              : check.value
+                ? '应将'
+                : '等待分析')),
 )
 function darkSummary(m) {
   const [a, b] = parseMove(m),
@@ -113,6 +111,10 @@ function darkSummary(m) {
 function setRange(n) {
   prefs.pv = n
   if (!blocked.value) refresh(true)
+}
+function changeOpponent() {
+  // 我方回合无需打断当前分析；对手回合立即按新开关开始或停止。
+  if (opponentTurn.value) refresh()
 }
 function number(n) {
   return !n
@@ -229,16 +231,18 @@ function number(n) {
           @change="refresh()"
         /><span></span>自动分析</label
       >
-      <span
-        class="thinking-time"
-        :class="{ running: e.phase === 'thinking' }"
-        role="timer"
-        aria-label="本次思考时间"
-        title="本次分析的实际时长，重新分析时从零开始"
+      <label
+        v-if="s.ai === 'off'"
+        class="switch"
+        title="是否分析对手走法。关闭后只在己方回合自动分析，手动“开始分析”不受限制。"
       >
-        <i aria-hidden="true" class="mdi mdi-timer-outline"></i>
-        <span>思考</span>{{ thinkingTime }}
-      </span>
+        <input
+          type="checkbox"
+          v-model="prefs.analyzeOpponent"
+          aria-label="分析对手走法"
+          @change="changeOpponent"
+        /><span></span>分析对手</label
+      >
       <button class="quiet" @click="openDialog('settings')">
         {{ limit }} · {{ e.model === 'eleeye' ? 1 : prefs.threads }} 线程<i
           aria-hidden="true"
@@ -322,7 +326,9 @@ function number(n) {
               ? '正在逐步复盘'
               : active
                 ? '正在计算，完成后显示候选…'
-                : '开始分析后显示候选及后续变化')
+                : skippedOpponent
+                  ? '已关闭对手走法分析，等待我方行棋'
+                  : '开始分析后显示候选及后续变化')
         }}
       </div>
     </section>
@@ -348,33 +354,9 @@ function number(n) {
 </template>
 <style scoped>
 .studio .search-controls {
-  container-type: inline-size;
   justify-content: space-between;
   gap: 4px;
-}
-.thinking-time {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-.thinking-time.running {
-  color: var(--accent);
-}
-.thinking-time i {
-  font-size: 16px;
-}
-@container (max-width: 350px) {
-  .thinking-time span {
-    display: none;
-  }
-}
-@container (max-width: 305px) {
-  .thinking-time i {
-    display: none;
-  }
+  flex-wrap: wrap;
+  row-gap: 8px;
 }
 </style>

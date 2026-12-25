@@ -54,6 +54,10 @@ import {
 } from './library.js'
 import { modelKey, selectedModel, models } from './models.js'
 import { createEngine } from './engine.js'
+import {
+  isOpponentTurn,
+  shouldSkipOpponentSearch,
+} from './analysisPolicy.js'
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
 import { readXQF, convertXQFToJieqiNotation } from '../utils/xqf'
@@ -78,6 +82,7 @@ export function useStudio() {
       depth: 16,
       pv: 3,
       auto: true,
+      analyzeOpponent: false,
       reviewMs: 450,
       reveal: 'random',
       hz: 12,
@@ -136,7 +141,7 @@ export function useStudio() {
     if (!options.length) return notify('此子没有合法着法')
     s.selected = -1
     stopSearch()
-    runSearch(true, { only: options })
+    runSearch(true, { only: options }, true)
   }
   const targets = computed(() =>
     s.selected < 0 ? [] : destinations(pos.value, s.selected),
@@ -175,6 +180,7 @@ export function useStudio() {
     notify('已切换至 ' + model.value.name)
   }
   const evalOf = computed(() => {
+    if (skippedOpponent.value) return null
     if (e.fen === current.value.fen) {
       if (e.pv[0]) return { ...e.pv[0], move: e.best || e.pv[0].pv[0] }
       // 新一轮搜索只展示最终结果。不要回退到上一次保存的评分，否则评分
@@ -315,8 +321,19 @@ export function useStudio() {
       !result.value
     )
   }
-  function runSearch(force = false, extra = {}) {
+  function runSearch(force = false, extra = {}, manual = false) {
     if (!shouldAuto() || (!force && !prefs.auto && !playerAI())) return
+    if (
+      shouldSkipOpponentSearch({
+        ai: s.ai,
+        turn: pos.value.turn,
+        linkedSide: link.control.side.value,
+        flipped: s.flipped,
+        analyzeOpponent: !!prefs.analyzeOpponent,
+        manual,
+      })
+    )
+      return
     const p = pos.value,
       player = playerAI()
     const token = ++job,
@@ -409,7 +426,7 @@ export function useStudio() {
       notify('请选择轮到哪方走棋')
       return
     }
-    runSearch(true)
+    runSearch(true, {}, true)
   }
   function startAi(color) {
     if (link.ui.mode || s.editing || s.pending || s.training) return
@@ -1193,6 +1210,22 @@ export function useStudio() {
     persist,
     runSearch,
   })
+  const opponentTurn = computed(() =>
+    isOpponentTurn({
+      ai: s.ai,
+      turn: pos.value.turn,
+      linkedSide: link.control.side.value,
+      flipped: s.flipped,
+    }),
+  )
+  const skippedOpponent = computed(
+    () =>
+      opponentTurn.value &&
+      !prefs.analyzeOpponent &&
+      prefs.auto &&
+      !e.pv.length &&
+      !e.best,
+  )
   function hotkey(e) {
     if (windows && e.ctrlKey && !e.altKey && !e.repeat && !s.modal && !s.pending &&
         !e.target.closest?.('input,textarea,select,[contenteditable]')) {
@@ -1326,6 +1359,8 @@ export function useStudio() {
     e,
     engine,
     evalOf,
+    opponentTurn,
+    skippedOpponent,
     report,
     notify,
     safe,

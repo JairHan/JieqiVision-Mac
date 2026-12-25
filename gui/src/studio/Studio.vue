@@ -54,7 +54,7 @@ const suggestion = computed(() => {
   const m =
     e.fen === current.value.fen
       ? e.best || e.pv[0]?.pv[0]
-      : current.value.score?.move
+      : score.value?.move
   return m ? notation(pos.value, m) : '—'
 })
 const phase = computed(
