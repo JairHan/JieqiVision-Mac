@@ -125,7 +125,7 @@ Windows 版由 WebView2 承载 Studio 双棋界面，用 Win32 采集单个窗�
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Package
 ```
 
-也可用 `build-windows.cmd -Package` 构建。原有 `prepare-windows.ps1` 保留相同参数。日志和最近一次构建结果位于 `vendor/logs`。
+也可用 `build-windows.cmd -Package` 构建。日志和最近一次构建结果位于 `vendor/logs`。
 
 | 参数 | 用途 |
 | --- | --- |

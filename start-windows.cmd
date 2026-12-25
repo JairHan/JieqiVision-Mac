@@ -8,7 +8,7 @@ if not exist vendor\reader.dll goto prepare
 if not exist vendor\engines\Latest\PikafishNext.exe goto prepare
 goto launch
 :prepare
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare-windows.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0build-windows.ps1"
 if errorlevel 1 (
     pause
     exit /b 1

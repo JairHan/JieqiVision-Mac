@@ -130,14 +130,6 @@ function positionCodeToCoord(posCode: number): {
 }
 
 /**
- * Convert board coordinates to position code
- */
-// Commented out as currently unused - may be needed for future enhancements
-// function coordToPositionCode(x: number, y: number): number {
-//   return x * 10 + (9 - y)
-// }
-
-/**
  * Read little-endian 16-bit integer
  */
 function readLE16(buffer: Uint8Array, offset: number): number {
