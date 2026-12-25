@@ -5,13 +5,17 @@ Builds QiMou from source on Windows 10/11 x64.
 .DESCRIPTION
 Checks the native toolchain, restores checksum-verified assets and dependencies,
 builds the C++ host, reader and chess engines, builds the WebView2 frontend,
-runs the tests and optionally creates a standalone package.
+runs the tests and by default creates the standalone directory, portable ZIP
+and setup.exe from the same build. Both release files get SHA-256 sidecars.
+
+.PARAMETER SourceOnly
+Build and test the local version for start-windows.cmd without packaging.
 
 .PARAMETER Package
-Create the standalone vendor\dist\studio\QiMou application directory.
+Build the local version and vendor\dist\studio\QiMou without ZIP or setup.exe.
 
 .PARAMETER Installer
-Create a ready-to-distribute Windows setup.exe installer with Inno Setup.
+Explicitly select the default full build, including ZIP and Inno Setup installer.
 Implies -Package. The compiler is downloaded to vendor\toolchain and verified
 against its pinned SHA-256 on first use; set JIEQI_ISCC to use another ISCC.exe.
 
@@ -27,7 +31,7 @@ Remove compiled outputs and previous packages before building. Downloaded assets
 virtual environments and node_modules are kept.
 
 .PARAMETER SkipTests
-Skip the Python and Node.js tests. With -Package, also skip the packaged WebView2
+Skip the Python and Node.js tests. When packaging, also skip the WebView2
 rendering check.
 
 .PARAMETER Jobs
@@ -38,6 +42,7 @@ Package output directory. Relative paths are resolved from the repository root.
 #>
 [CmdletBinding()]
 param(
+    [switch]$SourceOnly,
     [switch]$Package,
     [switch]$Installer,
     [switch]$Clean,
@@ -52,6 +57,18 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+
+# A .cmd launched from PowerShell 7 can pass incompatible modules to Windows
+# PowerShell 5.1. Prefer this host's own utility module (including Get-FileHash).
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+}
+
+if ($SourceOnly -and ($Package -or $Installer)) {
+    throw '-SourceOnly cannot be combined with -Package or -Installer.'
+}
+$buildRelease = !$SourceOnly -and ($Installer -or !$Package)
+$launcher = Join-Path $PSScriptRoot 'start-windows.cmd'
 
 $Root = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $Vendor = Join-Path $Root 'vendor'
@@ -81,8 +98,17 @@ $script:TarExe = $null
 $script:NodeExe = $null
 $script:NpmCli = $null
 $script:ArtifactPath = $null
+$script:PortablePath = $null
+$script:PortableSha256 = $null
 $script:InstallerPath = $null
 $script:InstallerSha256 = $null
+
+function Write-ReleaseChecksum {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$Path.sha256" -Value ("{0}  {1}" -f $hash, (Split-Path -Leaf $Path)) -Encoding ASCII
+    return $hash
+}
 
 function Write-Stage {
     param([Parameter(Mandatory = $true)][string]$Title)
@@ -442,6 +468,12 @@ function Remove-BuildOutputs {
             Write-Host ("Removed {0}" -f $relative)
         }
     }
+    $studio = Join-Path $Vendor 'dist\studio'
+    if (Test-Path -LiteralPath $studio -PathType Container) {
+        Get-ChildItem -LiteralPath $studio -File -Filter 'QiMou-Portable-*-win64.zip*' |
+            Where-Object { $_.Name -match '^QiMou-Portable-\d+\.\d+\.\d+[\w.-]*-win64\.zip(\.sha256)?$' } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    }
     foreach ($pattern in @('*.obj', '*.o')) {
         $generated = @(Get-ChildItem -LiteralPath $Vendor -File -Filter $pattern -ErrorAction SilentlyContinue)
         foreach ($item in $generated) {
@@ -487,6 +519,11 @@ function Write-BuildResult {
     )
     if ($script:StageTimings.Count -gt 0) {
         $lines += ('stages=' + ($script:StageTimings -join '; '))
+    }
+    if ($Status -eq 'succeeded') { $lines += ('launcher=' + $launcher) }
+    if ($script:PortablePath) {
+        $lines += ('portable=' + $script:PortablePath)
+        $lines += ('portable_sha256=' + $script:PortableSha256)
     }
     if ($script:ArtifactPath) {
         $lines += ('artifact=' + $script:ArtifactPath)
@@ -541,6 +578,8 @@ try {
     Write-Stage 'Check Windows build prerequisites'
     Write-Host ("Repository: {0}" -f $Root)
     Write-Host ("Parallel compile jobs: {0}" -f $Jobs)
+    $target = if ($SourceOnly) { 'Local only' } elseif ($buildRelease) { 'Local + standalone + portable ZIP + installer' } else { 'Local + standalone' }
+    Write-Host ("Build targets: {0}" -f $target)
     $problems = @()
     if ([IntPtr]::Size -ne 8 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         $problems += 'A 64-bit x64 Windows process is required (Windows 10/11 x64).'
@@ -554,11 +593,12 @@ try {
         'windows\build.cmd',
         'windows\build_engines.py',
         'windows\test_windows.py',
-        'windows\package.ps1',
-        'windows\installer.iss',
+        'start-windows.cmd',
         'res\icon.ico',
         'windows\app.py'
     )
+    if (!$SourceOnly) { $requiredFiles += 'windows\package.ps1' }
+    if ($buildRelease) { $requiredFiles += 'windows\installer.iss' }
     foreach ($file in $requiredFiles) {
         if (!(Test-Path -LiteralPath (Join-Path $Root $file) -PathType Leaf)) {
             $problems += ("Required repository file is missing: {0}" -f $file)
@@ -720,11 +760,7 @@ try {
 
     $artifactPath = $null
     $installerPath = $null
-    if ($Installer -and !$Package) {
-        $Package = $true
-        Write-Host 'Installer requested; building the standalone package too.'
-    }
-    if ($Package) {
+    if (!$SourceOnly) {
         Write-Stage 'Create standalone Windows package'
         if ([System.IO.Path]::IsPathRooted($DistPath)) {
             $distFull = [System.IO.Path]::GetFullPath($DistPath)
@@ -741,13 +777,25 @@ try {
         }
         $script:ArtifactPath = $artifactPath
     }
-    if ($Installer) {
-        Write-Stage 'Create Windows installer (setup.exe)'
-        $iscc = Resolve-InnoSetup
+    if ($buildRelease) {
+        Write-Stage 'Create portable Windows ZIP'
         $appVersion = [string]((Get-Content -LiteralPath (Join-Path $Root 'gui\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version)
         if ($appVersion -notmatch '^\d+\.\d+\.\d+') {
             throw ("gui\package.json has an invalid installer version: {0}" -f $appVersion)
         }
+        $portable = Join-Path $distFull ("QiMou-Portable-{0}-win64.zip" -f $appVersion)
+        $tempZip = "$portable.$PID.tmp"
+        try {
+            Invoke-Native -FilePath $python -ArgumentList @('-m', 'zipfile', '-c', $tempZip, (Join-Path $distFull 'QiMou')) -Activity 'Archive the complete standalone directory'
+            Move-Item -LiteralPath $tempZip -Destination $portable -Force
+        } finally {
+            if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force }
+        }
+        $script:PortableSha256 = Write-ReleaseChecksum -Path $portable
+        $script:PortablePath = $portable
+
+        Write-Stage 'Create Windows installer (setup.exe)'
+        $iscc = Resolve-InnoSetup
         if ([System.IO.Path]::IsPathRooted($InstallerOutput)) {
             $installerDir = [System.IO.Path]::GetFullPath($InstallerOutput)
         } else {
@@ -769,12 +817,7 @@ try {
             throw ("Installer compilation completed without producing {0}." -f $installerPath)
         }
         $script:InstallerPath = $installerPath
-        $script:InstallerSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $checksumPath = "$installerPath.sha256"
-        Set-Content -LiteralPath $checksumPath -Value ("{0}  {1}" -f $script:InstallerSha256, (Split-Path -Leaf $installerPath)) -Encoding ASCII
-        Write-Host ("Windows installer: {0} ({1:N1} MiB)" -f $installerPath, ((Get-Item -LiteralPath $installerPath).Length / 1MB))
-        Write-Host ("Installer SHA-256: {0}" -f $script:InstallerSha256)
-        Write-Host ("Checksum file: {0}" -f $checksumPath)
+        $script:InstallerSha256 = Write-ReleaseChecksum -Path $installerPath
     }
 
     $elapsed = (Get-Date) - $script:StartedAt
@@ -782,12 +825,12 @@ try {
     Write-Host ''
     Write-Host ("BUILD SUCCEEDED in {0:N1}s" -f $elapsed.TotalSeconds) -ForegroundColor Green
     foreach ($timing in $script:StageTimings) { Write-Host ("  {0}" -f $timing) }
-    if ($Package) {
-        Write-Host ("Standalone application: {0}" -f $artifactPath)
-        Write-Host ("Keep the entire folder next to {0}; run QiMou.exe from there." -f 'QiMou.exe')
-    } else {
-        Write-Host ("Source build ready. Launch it with: {0}" -f (Join-Path $Root 'start-windows.cmd'))
-        Write-Host 'Use -Package to create a standalone application directory, or -Installer to also create setup.exe.'
+    Write-Host ("Local testing: {0}" -f $launcher)
+    if ($artifactPath) { Write-Host ("Standalone application: {0}" -f $artifactPath) }
+    if ($buildRelease) {
+        Write-Host ("Portable ZIP: {0}" -f $script:PortablePath)
+        Write-Host ("Windows installer: {0}" -f $installerPath)
+        Write-Host 'Each release file has a matching .sha256 checksum.'
     }
     Write-BuildResult -Status 'succeeded' -Message 'Build completed.' -ExitCode 0
     Write-Host ("Build log: {0}" -f $script:LogPath)

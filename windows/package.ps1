@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 $python = 'vendor\venv\Scripts\python.exe'
 $icon = (Resolve-Path 'res\icon.ico').Path
-& $python -m pip install pyinstaller==6.22.3
+& $python -m pip install --disable-pip-version-check pyinstaller==6.22.3
 if ($LASTEXITCODE) { throw 'PyInstaller installation failed' }
 & $python -m PyInstaller --noconfirm --windowed --onedir --name QiMou `
     --specpath vendor --workpath vendor/pack --distpath $DistPath `
