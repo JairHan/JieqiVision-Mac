@@ -7,7 +7,7 @@ import {
   onMounted,
   onUnmounted,
 } from 'vue'
-import { native } from '../native'
+import { native, windows } from '../native'
 import { decode } from '../vision.js'
 import { useSeries } from './useSeries.js'
 import { useWindowPlay } from '../useWindowPlay.js'
@@ -629,6 +629,11 @@ export function useLink({
         control.off()
         await syncReader()
       }
+      if (windows && op === 'pick') {
+        ui.choices = await native('pick')
+        if (!ui.choices.length) notify('没有可选窗口，请先打开游戏或投屏')
+        return
+      }
       await native(op)
     })
   }
@@ -828,6 +833,10 @@ export function useLink({
     actionable,
     syncReader,
     switchVariant,
+    follow: (id) => safe(async () => {
+      ui.choices = null
+      await native('follow', { id })
+    }),
     action,
     stop,
     pause,

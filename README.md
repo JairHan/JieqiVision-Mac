@@ -1,7 +1,7 @@
 # 揭棋识别 · JieqiVision
 
 - **macOS** 支持中国象棋与揭棋。下载 [v2.1.2 Apple Silicon 安装包](https://github.com/dxeledx/JieqiVision-Mac/releases/tag/v2.1.2)。
-- **Windows 10 / 11 x64** 使用经典揭棋界面和 PikaJieQi。请参阅[Windows 构建与使用说明](#windows-10--11-x64)。双棋种、多引擎和自动续盘目前仅在 Mac 版提供。
+- **Windows 10 / 11 x64** 默认使用 Studio 双棋界面，支持七个引擎。请参阅[Windows 构建与使用说明](#windows-10--11-x64)。自动续盘目前仅在 Mac 版提供。
 
 ## macOS 双棋版
 
@@ -77,7 +77,7 @@
 
 - 底部按钮可以前进、后退、自动播放和悔棋。回到旧局面走另一手会产生分支。「棋谱」可加批注、标注着法、切换主线和删除分支。星号可设置主线。
 - 「保存与导出」支持本机棋谱库、完整 JSON 和 PGN。JSON 保留树、批注、标记、局面和评分。象棋 PGN 支持常用 ICCS、中文和 WXF 记法；揭棋使用带翻子信息的坐标记法。含暗池校正、缺步或未知翻子的棋谱请用 JSON。
-- 导入支持上述格式、FEN 和部分 XQF 主线。打开 XQF 前请选对棋种。旧版自动存档和开局库可从对应工具导入。「更多 → 经典揭棋界面」保留原先独立的存档和工具。
+- 导入支持上述格式、FEN 和部分 XQF 主线。打开 XQF 前请选对棋种。旧版自动存档和开局库可从对应工具导入。
 - 「开局库」支持自定义着法与优先级、从当前棋谱导入前 30 手、合并和导出本地 JSON。自选库只影响主动启用此选项后的本地电脑对弈。
 - 「复盘」对当前主线或当前分支逐局面计算，点击曲线可跳转。可按失分查找关键着法并重练。揭棋的分数变化还受翻子结果影响。另有两种棋各八道原创一步杀，练习结束后可返回原局。
 - 普通练习使用将死、困毙、三次重复、简单长将和 60 回合未吃子判定。对循环长捉、复杂长将或特殊平台规则，请按具体赛事棋例复核。
@@ -107,17 +107,19 @@ open JieqiVision.app
 
 ## Windows 10 / 11 x64
 
-Windows 版由 WebView2 承载经典揭棋界面，用 Win32 采集单个窗口。皮卡鱼从仓库内的源码编译，三个 ONNX 模型在本地用 CPU 推理。需要 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 运行库。
+Windows 版由 WebView2 承载 Studio 双棋界面，用 Win32 采集单个窗口。七个引擎中，皮卡鱼正式版及 AB JChess 使用校验后的上游 Windows 发布包，其他五个从源码编译。五个 ONNX 模型在本地用 CPU 推理。需要 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 运行库。
 
 - **运行打包版**　解压整个文件夹，双击 `JieqiVision.exe`。保留旁边的 `_internal` 目录。当前 v2.1.2 的 arm64 安装包仅供 Mac 使用。
 - **从源码运行**　安装 Python 3.14 x64（含 `py` 启动器）、Node.js 22.12+、Visual Studio 2022 或更新版本的「使用 C++ 的桌面开发」工作负载和 Windows SDK。双击 `start-windows.cmd`。首次运行联网安装依赖和校验模型，后续直接启动。
-- **更新和打包**　在仓库根目录执行以下命令重新构建并测试。加上 `-Package` 会在 `vendor/dist/JieqiVision` 生成可独立运行的目录，打包版无需安装 Python、Node.js 或编译工具。
+- **更新和打包**　在仓库根目录执行以下命令重新构建并测试。加上 `-Package` 会在 `vendor/dist/studio/JieqiVision` 生成可独立运行的目录，打包版无需安装 Python、Node.js 或编译工具。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\prepare-windows.ps1 -Package
 ```
 
 ### Windows 使用说明
+
+左上角切换揭棋和象棋，在「分析」或「连线」顶部选择下棋 AI。Windows 不提供 Mac 的自动续盘或安卓触控。
 
 1. 按 Ctrl+L 选择已还原的游戏或投屏窗口，或按 Ctrl+O 打开图片、Ctrl+I 粘贴截图。Ctrl+. 停止采集。若自动定位不准，点「框选棋盘」，从左上角交点拖到右下角交点。
 2. 采集使用 PrintWindow，仅请求目标窗口的客户区。部分硬件加速、受保护或最小化的窗口可能返回黑屏或静止画面。遇到这种情况可用截图导入。自动采样默认开启，截图和 JSON 仅存于 `%LOCALAPPDATA%\JieqiVision\识别样本`，可在识别面板关闭。归档目录与样本目录同级，文件名以 manual- 开头的手动样本保留在原目录。

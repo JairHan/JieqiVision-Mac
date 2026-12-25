@@ -1,5 +1,5 @@
 import { computed, reactive, watch, onMounted, onUnmounted } from 'vue'
-import { native } from '../native'
+import { native, windows } from '../native'
 import {
   initial,
   toFen,
@@ -1193,6 +1193,21 @@ export function useStudio() {
     runSearch,
   })
   function hotkey(e) {
+    if (windows && e.ctrlKey && !e.altKey && !e.repeat && !s.modal && !s.pending &&
+        !e.target.closest?.('input,textarea,select,[contenteditable]')) {
+      const key = e.key.toLowerCase()
+      const actions = {
+        n: menu[0], u: menu[1], s: menu[2], e: edit, f: menu[4], k: toggleSearch,
+        ',': menu[6], l: () => link.action('pick'), o: () => link.action('photo'),
+        i: () => link.action('clip'), '.': link.stop,
+      }
+      const fn = e.shiftKey ? (key === 'm' && compact) : actions[key]
+      if (fn && (!s.compact || [compact, link.stop, menu[4], toggleSearch].includes(fn))) {
+        e.preventDefault()
+        fn()
+        return
+      }
+    }
     if (e.key === 'Escape') {
       if (s.pending) s.pending = null
       else if (s.preview) hidePreview()
@@ -1263,13 +1278,6 @@ export function useStudio() {
     () => openDialog('settings'),
     compact,
   ]
-  function legacy() {
-    persist()
-    engine.close()
-    link.stop()
-    sessionStorage.setItem('jq-classic', '1')
-    location.reload()
-  }
   function flush() {
     if (!s.training) persist()
   }
@@ -1365,7 +1373,6 @@ export function useStudio() {
     applySettings,
     changeBranch,
     bookAction,
-    legacy,
     compact,
     exercise,
   }

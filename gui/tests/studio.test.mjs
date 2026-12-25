@@ -386,3 +386,67 @@ test('生成普通象棋引擎着法集只接受符合规则的本地走法', as
     api.close()
   }
 })
+
+test('思考计时仅包含本次搜索，忽略排队、停止回执和旧局面时间', async (t) => {
+  let now = 1000, id
+  t.mock.method(performance, 'now', () => now)
+  const engine = createEngine(async (op, msg) => {
+    if (op === 'start') id = msg.session
+  }, {})
+  const frame = (text) => engine.receive({ id, text })
+  try {
+    const first = engine.search(normal(), { mode: 'depth', depth: 25 })
+    now += 500
+    frame('uciok')
+    frame('readyok')
+    now += 4267
+    frame('info depth 18 score cp 20 time 3000 pv h2e2')
+    engine.cancel()
+    assert.equal(await first, null)
+    assert.equal(engine.ui.elapsedMs, 4267)
+    const next = engine.search(advance(normal(), 'h2e2'), { mode: 'infinite' })
+    now += 350
+    frame('bestmove h2e2')
+    assert.equal(engine.ui.elapsedMs, 0)
+    now += 65123
+    frame('bestmove b7e7')
+    await next
+    assert.equal(engine.ui.elapsedMs, 65123)
+    engine.cancel(true)
+    assert.equal(engine.ui.elapsedMs, 0)
+  } finally {
+    engine.close()
+  }
+})
+
+test('长搜仅在节点增加时续期，停止后进度消息不能覆盖停止期限', (t) => {
+  const alarms = []
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => alarms.push(ms))
+  t.mock.method(globalThis, 'clearTimeout', () => {})
+  let id
+  const engine = createEngine(async (op, msg) => {
+    if (op === 'start') id = msg.session
+  }, {})
+  const frame = text => engine.receive({ id, text })
+  try {
+    engine.search(initial(), { mode: 'depth', depth: 25, pv: 3 })
+    frame('uciok')
+    frame('readyok')
+    alarms.length = 0
+    frame('info nodes 1000 time 5000')
+    frame('info nodes 1000 time 6000')
+    frame('info nodes 2000 time 7000')
+    assert.deepEqual(alarms, [60000, 60000])
+    assert.deepEqual(engine.ui.pv, [])
+    engine.cancel()
+    frame('info nodes 3000 time 8000')
+    assert.equal(alarms.at(-1), 3400)
+    frame('bestmove a3a4')
+    assert.equal(engine.ui.phase, 'ready')
+    engine.search(initial(), { mode: 'time', ms: 500 })
+    frame('info nodes 4000 time 5000')
+    assert.equal(alarms.at(-1), 5500)
+  } finally {
+    engine.close()
+  }
+})

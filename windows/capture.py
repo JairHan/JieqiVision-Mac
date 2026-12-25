@@ -170,7 +170,7 @@ class Moves:
             raise ValueError("棋盘不在同一控件内")
         for i, point in enumerate(pair):
             if i:
-                time.sleep(.21)
+                time.sleep(min(550, max(160, int(data.get("gap", 210)))) / 1000)
             child, pos = locate(point)
             if (child, pos) != controls[i]:
                 raise ValueError("投屏已变化")

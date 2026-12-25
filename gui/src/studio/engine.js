@@ -52,7 +52,7 @@ export function createEngine(native, prefs, events = {}) {
     lines: [],
     detail: '',
     restarts: 0,
-    since: 0,
+    elapsedMs: 0,
     goal: 0,
   })
   let session = '',
@@ -65,6 +65,17 @@ export function createEngine(native, prefs, events = {}) {
     closed = false,
     bootFailures = 0
   const clear = () => clearTimeout(timer)
+  // 引擎可能长时间不发 info，独立测量从 go 到 bestmove 或手动停止的时间。
+  let startedAt = 0, clock = null
+  function updateTime() {
+    ui.elapsedMs = performance.now() - startedAt
+  }
+  function freezeTime() {
+    if (clock === null) return
+    clearInterval(clock)
+    clock = null
+    updateTime()
+  }
   const log = (t) => {
     ui.lines.push(t)
     if (ui.lines.length > 230) ui.lines.splice(0, 60)
@@ -89,6 +100,7 @@ export function createEngine(native, prefs, events = {}) {
     job.resolve(value)
   }
   function retire() {
+    freezeTime()
     clear()
     if (!session) return
     const old = session
@@ -166,6 +178,8 @@ export function createEngine(native, prefs, events = {}) {
     }
   }
   function clearResult() {
+    freezeTime()
+    ui.elapsedMs = 0
     ui.pv = []
     ui.best = ''
     ui.fen = ''
@@ -173,6 +187,7 @@ export function createEngine(native, prefs, events = {}) {
   }
   function interrupt() {
     if (!active || stopping) return
+    freezeTime()
     complete(active)
     stopping = true
     ui.phase = 'stopping'
@@ -187,6 +202,7 @@ export function createEngine(native, prefs, events = {}) {
   }
   function finishNow() {
     if (active && !stopping) {
+      freezeTime()
       send('stop')
       alarm(3500, '引擎结束搜索超时')
     }
@@ -204,6 +220,7 @@ export function createEngine(native, prefs, events = {}) {
     const { p, settings } = job
     const fen = toFen(p)
     job.results = []
+    job.lastNodes = 0
     const multi = selectedModel(p.variant, prefs).multi
     const n = Math.min(5, Math.max(1, Math.floor(+settings.pv || 1)))
     const ms = Math.max(100, Math.min(120000, Math.floor(+settings.ms || 900)))
@@ -219,7 +236,6 @@ export function createEngine(native, prefs, events = {}) {
     ui.best = ''
     ui.pv = []
     ui.detail = ''
-    ui.since = Date.now()
     ui.goal = limit.startsWith('movetime') ? ms : 0
     if (job.newGame) send('ucinewgame')
     if (multi) send('setoption name MultiPV value ' + n)
@@ -234,6 +250,9 @@ export function createEngine(native, prefs, events = {}) {
       const banned = moves(p).filter((m) => !allowed.includes(m))
       if (banned.length) send('banmoves ' + banned.join(' '))
     }
+    ui.elapsedMs = 0
+    startedAt = performance.now()
+    clock = setInterval(updateTime, 100)
     send('go ' + limit + (ui.model === 'eleeye' ? '' : filter))
     if (ui.goal) alarm(ms + 5000, '引擎未按时应答')
     else alarm(60000, '长时间没有分析输出')
@@ -289,19 +308,31 @@ export function createEngine(native, prefs, events = {}) {
       ui.detail = ''
       pump()
     } else if (active && line.startsWith('info ') && !stopping) {
+      // 深层搜索可能很久没有新主线。只用递增的节点数确认仍在工作，
+      // 不覆盖最后一次完整评估，也不延长定时搜索或停止指令的期限。
+      if (!ui.goal && clock !== null && line.startsWith('info nodes ')) {
+        const nodes = Number(line.split(' ')[2])
+        if (Number.isFinite(nodes) && nodes > active.lastNodes) {
+          active.lastNodes = nodes
+          alarm(60000, '长时间没有分析输出')
+        }
+        return
+      }
       const entry = parseInfo(line, active.p.turn)
       if (!entry || entry.rank > 5 || !entry.pv.length) return
       if (!legal(active.p, ...parseMove(entry.pv[0]))) return
-      if (!ui.goal) alarm(60000, '长时间没有分析输出')
+      if (!ui.goal && clock !== null) alarm(60000, '长时间没有分析输出')
       active.results[entry.rank - 1] = entry
       ui.pv = active.results.filter(Boolean)
       if (entry.rank === 1) active.progress?.(entry)
     } else if (active && line.startsWith('bestmove ')) {
+      freezeTime()
       clear()
       const job = active
       active = null
       const wasStopped = stopping
       stopping = false
+      if (wasStopped) bootFailures = 0
       ui.phase = 'ready'
       if (!wasStopped && !job.done) {
         const m = line.split(/\s+/)[1]?.slice(0, 4)

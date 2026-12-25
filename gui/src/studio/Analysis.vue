@@ -48,6 +48,12 @@ const lines = computed(() =>
       : [],
 )
 const active = computed(() => e.phase === 'thinking' || e.phase === 'stopping')
+const thinkingTime = computed(() => {
+  const tenths = e.fen === current.value.fen ? Math.floor(e.elapsedMs / 100) : 0
+  const minutes = String(Math.floor(tenths / 600)).padStart(2, '0')
+  const seconds = String(Math.floor(tenths / 10) % 60).padStart(2, '0')
+  return `${minutes}:${seconds}.${tenths % 10}`
+})
 const moveOf = computed(() =>
   e.fen === current.value.fen ? e.best || e.pv[0]?.pv[0] : score.value?.move,
 )
@@ -154,7 +160,8 @@ function number(n) {
           >节点 <b>{{ number(score?.nodes) }}</b></span
         >
         <span
-          >用时
+          title="引擎上一次报告的搜索用时"
+          >引擎用时
           <b>{{
             score?.time ? (score.time / 1000).toFixed(2) + ' s' : '—'
           }}</b></span
@@ -211,7 +218,7 @@ function number(n) {
         退出{{ s.ai === 'both' ? '机机' : '人机' }}对弈
       </button>
     </div>
-    <div class="row compact">
+    <div class="row compact search-controls">
       <label class="switch"
         ><input
           type="checkbox"
@@ -219,7 +226,16 @@ function number(n) {
           @change="refresh()"
         /><span></span>自动分析</label
       >
-      <span class="spacer"></span>
+      <span
+        class="thinking-time"
+        :class="{ running: e.phase === 'thinking' }"
+        role="timer"
+        aria-label="本次思考时间"
+        title="本次分析的实际时长，重新分析时从零开始"
+      >
+        <i aria-hidden="true" class="mdi mdi-timer-outline"></i>
+        <span>思考</span>{{ thinkingTime }}
+      </span>
       <button class="quiet" @click="openDialog('settings')">
         {{ limit }} · {{ e.model === 'eleeye' ? 1 : prefs.threads }} 线程<i
           aria-hidden="true"
@@ -327,3 +343,35 @@ function number(n) {
     </details>
   </div>
 </template>
+<style scoped>
+.studio .search-controls {
+  container-type: inline-size;
+  justify-content: space-between;
+  gap: 4px;
+}
+.thinking-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.thinking-time.running {
+  color: var(--accent);
+}
+.thinking-time i {
+  font-size: 16px;
+}
+@container (max-width: 350px) {
+  .thinking-time span {
+    display: none;
+  }
+}
+@container (max-width: 305px) {
+  .thinking-time i {
+    display: none;
+  }
+}
+</style>

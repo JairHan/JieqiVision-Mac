@@ -119,7 +119,6 @@ typedef void (^Reply)(id,NSString *);
     NSMenuItem *root=[bar addItemWithTitle:@"揭棋" action:nil keyEquivalent:@""];
     NSMenu *appMenu=[NSMenu new];root.submenu=appMenu;
     [appMenu addItemWithTitle:@"关于揭棋识别" action:@selector(about:) keyEquivalent:@""];
-    [appMenu addItemWithTitle:@"打开原版 JieqiBox" action:@selector(original:) keyEquivalent:@""];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"隐藏" action:@selector(hide:) keyEquivalent:@"h"];
     [appMenu addItemWithTitle:@"退出" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -214,7 +213,6 @@ typedef void (^Reply)(id,NSString *);
     a.informativeText=@"象棋与揭棋 2.1.2  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n象棋  Pikafish / Fairy-Stockfish / ElephantEye\n揭棋  PikaJieQi / AB JChess / JQE\n\n仅在手动启用走棋或续盘后操作已选目标。使用 ⌃⌥. 可紧急停止。";
     [a runModal];
 }
--(void)original:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/Applications/JieqiBox.app"]]; }
 -(BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{return YES;}
 -(void)applicationWillTerminate:(NSNotification*)n {
     if(panicHandler)RemoveEventHandler(panicHandler);
@@ -250,6 +248,7 @@ typedef void (^Reply)(id,NSString *);
     profile=Engines::select(options[@"model"],[options[@"variant"] isEqual:@"xiangqi"]);
     if(!profile)return @"当前棋种不支持此引擎";
     engineSession=[options[@"session"] isKindOfClass:NSString.class]?options[@"session"]:nil;
+    if(!engineSession.length)return @"缺少引擎会话";
     NSString *binary=@(profile->binary);
     if(profile->net[0]&&![NSFileManager.defaultManager fileExistsAtPath:resource(@(profile->net))])return @"引擎的配套评估网络缺失，请重新安装";
     engine=[NSTask new];
@@ -270,8 +269,8 @@ typedef void (^Reply)(id,NSString *);
 }
 -(void)receive:(NSData*)bytes from:(NSFileHandle*)fd {
     if(fd!=pipeOut.fileHandleForReading)return;
-    if(!bytes.length){[self cancelMove:@"引擎已退出"];if(engineSession)[self emit:@"onStudioEngine" value:@{@"id":engineSession,@"exited":@YES}];
-        else [self emit:@"onPikaExit" value:@1];return;}
+    if(!bytes.length){[self cancelMove:@"引擎已退出"];[self emit:@"onStudioEngine" value:@{@"id":engineSession,@"exited":@YES}];
+        return;}
     [pending appendData:bytes];
     // UCI 的一行可能跨越多次管道读取，完整切分后再交给界面。
     const char *p=(const char *)pending.bytes;
@@ -284,8 +283,7 @@ typedef void (^Reply)(id,NSString *);
             lastBest=[line componentsSeparatedByString:@" "][1];acceptingBest=NO;
         }
         if(line.length && ![line hasPrefix:@"option name Debug Log File "] && ![line hasPrefix:@"option name EvalFile "]){
-            if(engineSession)[self emit:@"onStudioEngine" value:@{@"id":engineSession,@"text":line}];
-            else [self emit:@"onPikaLine" value:line];
+            [self emit:@"onStudioEngine" value:@{@"id":engineSession,@"text":line}];
         }
     }
     if(start)[pending replaceBytesInRange:NSMakeRange(0,start) withBytes:NULL length:0];
@@ -566,7 +564,7 @@ typedef void (^Reply)(id,NSString *);
         reply(@YES,nil);return;
     }
     if([op isEqual:@"start"]){reply(@YES,[self launchEngine:a]);return;}
-    if(([op isEqual:@"send"]||[op isEqual:@"stop"]) && a[@"session"] && ![a[@"session"] isEqual:engineSession]){
+    if(([op isEqual:@"send"]||[op isEqual:@"stop"]) && ![a[@"session"] isEqual:engineSession]){
         reply(nil,@"引擎会话已变化");return;
     }
     if([op isEqual:@"stop"])[self killEngine];
@@ -592,7 +590,7 @@ typedef void (^Reply)(id,NSString *);
         @catch(NSException *e){reply(nil,@"引擎已停止");return;}
     } else if([op isEqual:@"copy"]){
         [NSPasteboard.generalPasteboard clearContents];[NSPasteboard.generalPasteboard setString:a[@"text"] forType:NSPasteboardTypeString];
-    } else if([op isEqual:@"paste"]){reply([NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString]?:@"",nil);return;}
+    }
     else if([op isEqual:@"pick"])[self pick:nil];
     else if([op isEqual:@"photo"])[self openImage:nil];
     else if([op isEqual:@"clip"])[self pasteImage:nil];
@@ -638,14 +636,12 @@ typedef void (^Reply)(id,NSString *);
         [p beginSheetModalForWindow:window completionHandler:^(NSModalResponse r){
             if(r!=NSModalResponseOK){reply(@"",nil);return;}
             NSString *text=a[@"text"];
-            NSData *data=[a[@"png"] boolValue]?[[NSData alloc]initWithBase64EncodedString:[text componentsSeparatedByString:@","].lastObject options:0]:[text dataUsingEncoding:NSUTF8StringEncoding];
+            NSData *data=[text dataUsingEncoding:NSUTF8StringEncoding];
             NSError *err=nil;
             if([data writeToURL:p.URL options:NSDataWritingAtomic error:&err])reply(p.URL.path,nil);
             else reply(nil,err.localizedDescription?:@"无法写入文件");
         }];
         return;
-    } else if([op isEqual:@"url"]){
-        NSURL *u=[NSURL URLWithString:a[@"url"]];if([u.scheme isEqual:@"https"])[NSWorkspace.sharedWorkspace openURL:u];
     }
     reply(@YES,nil);
 }

@@ -75,22 +75,17 @@ const inDanger = (i) =>
 const pieces = computed(() =>
   p.value.cells.map((c, i) => ({ i, c })).filter((t) => t.c !== '.'),
 )
+// 箭杆在箭头内部结束，尖端 (36, 17) 恰好落在目标交点。
+const headReach = 26
 function path(a, b) {
   const ax = x(a),
     ay = y(a),
-    dx = x(b) - ax,
-    dy = y(b) - ay,
-    n = Math.hypot(dx, dy)
-  return (
-    'M' +
-    (ax + (dx * 28) / n) +
-    ' ' +
-    (ay + (dy * 28) / n) +
-    ' L' +
-    (ax + dx * (1 - 37 / n)) +
-    ' ' +
-    (ay + dy * (1 - 37 / n))
-  )
+    bx = x(b),
+    by = y(b),
+    n = Math.hypot(bx - ax, by - ay),
+    ux = (bx - ax) / n,
+    uy = (by - ay) / n
+  return `M${ax + 28 * ux} ${ay + 28 * uy} L${bx - headReach * ux} ${by - headReach * uy}`
 }
 const arrows = computed(() => {
   if (s.editing || s.preview) return []
@@ -282,7 +277,7 @@ const discs = computed(() =>
         markerUnits="userSpaceOnUse"
         markerWidth="38"
         markerHeight="34"
-        refX="27"
+        :refX="36 - headReach"
         refY="17"
         orient="auto"
       >

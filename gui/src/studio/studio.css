@@ -1,3 +1,19 @@
+/* Studio owns the page reset, including native form controls. */
+body, .studio *, .studio *::before, .studio *::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+.studio button, .studio input, .studio select, .studio textarea {
+  border: 0;
+  background: transparent;
+}
+.studio button, .studio select {
+  appearance: none;
+}
+.studio img, .studio svg {
+  -webkit-user-select: none;
+}
 /* 工作台用同一套颜色变量，棋盘材质与系统明暗外观独立。 */
 html:has(.studio),
 body:has(.studio) {
@@ -40,6 +56,7 @@ body:has(.studio) {
     14px/1.5 -apple-system,
     BlinkMacSystemFont,
     'PingFang SC',
+    'Microsoft YaHei',
     'Helvetica Neue',
     sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -82,9 +99,6 @@ body:has(.studio) {
     --gold: #dcb770;
     --shade: 0 2px 6px #0002;
   }
-}
-.studio * {
-  box-sizing: border-box;
 }
 .studio b,
 .studio strong,
@@ -1537,3 +1551,14 @@ body:has(.studio) {
 .studio .editor-head .standard {
   min-width: 76px;
 }
+
+.studio .win-targets {
+  position: fixed; inset: 0; z-index: 2400; background: #0006;
+  display: grid; place-items: center;
+}
+.studio .win-targets section {
+  background: var(--surface); padding: 20px; border-radius: 14px;
+  width: min(520px, 95vw); max-height: 80vh; overflow: auto;
+  display: grid; gap: 10px;
+}
+.studio .win-targets button.standard { text-align: left; overflow-wrap: anywhere; height: auto; padding: 10px; }

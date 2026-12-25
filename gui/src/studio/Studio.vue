@@ -102,6 +102,14 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
     lang="zh-CN"
     :data-theme="prefs.theme"
   >
+    <div v-if="ui.choices?.length" class="win-targets" @click.self="ui.choices = null">
+      <section role="dialog" aria-label="选择窗口">
+        <div class="row spread"><b>选择游戏或投屏窗口</b>
+          <button class="small" @click="ui.choices = null">取消</button></div>
+        <button class="standard" v-for="item in ui.choices" :key="item.id"
+          @click="link.follow(item.id)">{{ item.title }}</button>
+      </section>
+    </div>
     <template v-if="s.compact">
       <div class="float-head row">
         <img src="../assets/studio-badge.png" width="27" height="27" alt="" />
@@ -338,7 +346,6 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             <button @click="openDialog('book')">开局库</button>
             <button @click="openDialog('log')">引擎与连接记录</button>
             <button @click="openDialog('help')">快捷键与使用说明</button>
-            <button @click="openDialog('classic')">经典揭棋界面</button>
           </div>
         </div>
       </header>
