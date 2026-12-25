@@ -39,6 +39,7 @@ const {
   bookAction,
   changeBranch,
   acceptFlip,
+  confirmCaptureReview,
   confirmPool,
   refresh,
 } = inject('studio')
@@ -62,6 +63,7 @@ const namesMap = {
   help: '操作与快捷键',
   prune: '删除分支',
   crop: '框选棋盘',
+  capture: '确认被吃暗子',
   pool: '校正暗子池',
 }
 const results = [
@@ -178,7 +180,15 @@ const commands = [
       }"
     >
       <div class="dialog-head row">
-        <h2>{{ s.pending ? '确认翻子' : namesMap[s.modal] }}</h2>
+        <h2>
+          {{
+            s.pending
+              ? s.pending.dark
+                ? '确认翻子'
+                : '确认被吃暗子'
+              : namesMap[s.modal]
+          }}
+        </h2>
         <span class="spacer"></span>
         <button class="icon" title="关闭" @click="close">
           <i aria-hidden="true" class="mdi mdi-close"></i>
@@ -221,6 +231,9 @@ const commands = [
                 {{ names[c] }}
               </button>
             </div>
+            <p class="smalltext muted">
+              选择游戏中翻出的真实棋子，确认后会同步扣除暗子池；不清楚可选未知。
+            </p>
           </template>
           <div class="end">
             <button class="standard" @click="close">取消</button
@@ -248,8 +261,8 @@ const commands = [
             <div v-if="s.form.type === 'jieqi'" class="field">
               <span>手动走子时</span
               ><select v-model="s.form.reveal">
-                <option value="random">按暗池随机翻子</option>
-                <option value="free">自己指定翻子</option>
+                <option value="random">己方暗子按暗池随机翻</option>
+                <option value="free">己方暗子自己指定</option>
               </select>
             </div>
           </template>
@@ -513,6 +526,46 @@ const commands = [
               使用此范围
             </button>
           </div>
+        </template>
+        <template v-else-if="s.modal === 'capture'">
+          <template v-if="s.captureReview">
+            <h3>{{ s.captureReview.label }}</h3>
+            <p>
+              你吃掉了对方的一枚暗子。请选择它在游戏中翻出的真实棋子：
+            </p>
+            <div class="actions choice">
+              <button
+                :class="{ pale: s.captureReview.piece === '' }"
+                @click="s.captureReview.piece = ''"
+              >
+                未知
+              </button>
+              <button
+                v-for="option in s.captureReview.options"
+                :key="option.c"
+                :class="{
+                  pale: s.captureReview.piece === option.c,
+                  red: s.captureReview.side === 'red',
+                }"
+                @click="s.captureReview.piece = option.c"
+              >
+                {{ names[option.c] }} ×{{ option.n }}
+              </button>
+            </div>
+            <p class="smalltext muted">
+              确认后会同步更新吃子记录、暗子池和后续分析。也可以关闭后从「吃子记录」点击暗子补录。
+            </p>
+            <div class="end">
+              <button class="standard" @click="close">暂不确定</button
+              ><button
+                class="standard solid"
+                :disabled="s.captureReview.piece === null"
+                @click="confirmCaptureReview"
+              >
+                确认身份
+              </button>
+            </div>
+          </template>
         </template>
         <template v-else-if="s.modal === 'pool'">
           <p class="smalltext muted">

@@ -4,6 +4,7 @@ import {
   toFen,
   validate,
   side,
+  opp,
   roleAt,
   col,
   row,
@@ -105,6 +106,45 @@ export function recordMoves(doc, steps, source = 'manual') {
     pending = null
   }
   return doc.cursor
+}
+// 被吃暗子的身份只能由知道实盘的人确认。修正一个节点后，后续所有分支的
+// 暗子池和已吃记录都需要按新的候选池重新推算；存在无法重放的记录时整体回滚。
+export function changeCapture(doc, nodeId, piece = '') {
+  const source = doc.nodes[nodeId]
+  if (!source || source.parent < 0 || !source.move)
+    throw Error('该记录不能修改被吃暗子')
+  if (source.pair) throw Error('连走两步的记录请使用“校正暗子池”')
+  const updated = {
+    ...doc,
+    nodes: doc.nodes.map((node) => ({
+      ...node,
+      children: [...node.children],
+    })),
+  }
+  const node = updated.nodes[nodeId]
+  const before = stateOf(updated, node.parent)
+  const [, to] = parseMove(node.move)
+  if (!hidden(before.cells[to])) throw Error('这步没有吃掉暗子')
+  if (piece) {
+    if (side(piece) !== opp(before.turn) || !(before.pool[piece] > 0))
+      throw Error('所选棋子不在可被吃的暗子池中')
+  }
+  node.capture = piece || ''
+  node.fen = toFen(
+    advance(before, node.move, node.reveal || '', node.capture),
+  )
+  const update = (id) => {
+    const child = updated.nodes[id]
+    if (child.pair) throw Error('后续存在连走两步的记录，请使用“校正暗子池”')
+    if (!child.move) throw Error('后续存在手动调整的局面，请使用“校正暗子池”')
+    const parent = stateOf(updated, child.parent)
+    child.fen = toFen(
+      advance(parent, child.move, child.reveal || '', child.capture || ''),
+    )
+    for (const next of child.children) update(next)
+  }
+  for (const child of node.children) update(child)
+  return updated
 }
 export function promote(doc, id) {
   const node = doc.nodes[id]

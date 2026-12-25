@@ -19,6 +19,7 @@ import {
   team,
   modeTitle,
   initial,
+  hidden,
 } from './position.js'
 import { documentFor, recordMoves, append, prune } from './notation.js'
 import { Follower, observed } from './continuity.js'
@@ -40,6 +41,7 @@ export function useLink({
   stopSearch,
   persist,
   runSearch,
+  reviewCapture,
 }) {
   const ui = reactive({
     mode: '',
@@ -344,7 +346,9 @@ export function useLink({
       }
       control.changed(steps, prior, v)
       if (steps.length > 1) ui.bridged += steps.length - 1
+      const before = s.doc.cursor
       recordMoves(s.doc, steps, 'link')
+      reviewCaptures(before)
       state.value = v
       if (v.flipped !== prior.flipped && ui.orientation === 'auto')
         s.flipped = v.flipped
@@ -357,6 +361,7 @@ export function useLink({
       refresh()
     } else if (outcome.kind === 'rejoin') {
       control.off('已接回分析，需重新核对后开启自动走棋')
+      const before = s.doc.cursor
       append(s.doc, {
         label: '断流后接回',
         fen: toFen(outcome.before),
@@ -364,6 +369,7 @@ export function useLink({
         comment: '这一段缺少完整画面，未推测丢失的着法。',
       })
       recordMoves(s.doc, outcome.steps, 'link')
+      reviewCaptures(before)
       state.value = v
       ui.estimated = false
       ui.known = true
@@ -414,6 +420,26 @@ export function useLink({
       // 原局面复原不清空评分或不断打断搜索。
       if (resume && ui.known && !e.best && e.phase === 'ready' && !e.pv.length)
         runSearch()
+    }
+  }
+  function reviewCaptures(before) {
+    if (variant.value !== 'jieqi' || s.ai !== 'off') return
+    // 只追问这次新识别到的暗吃；更早的未知暗子可以在吃子记录里点击补录。
+    for (
+      let id = s.doc.cursor;
+      id >= 0 && id !== before;
+      id = s.doc.nodes[id].parent
+    ) {
+      const node = s.doc.nodes[id]
+      if (
+        !node ||
+        node.pair ||
+        !node.move ||
+        node.capture ||
+        !hidden(node.taken)
+      )
+        continue
+      if (typeof reviewCapture === 'function' && reviewCapture(id)) return
     }
   }
   function onFrame(frame) {
@@ -594,6 +620,10 @@ export function useLink({
   function replacePosition(p) {
     if (state.value) follower.anchor(p, state.value, ui.known)
     control.off()
+  }
+  function reanchor(p) {
+    if (state.value)
+      follower.anchor(p, state.value, ui.known && !ui.estimated)
   }
   function accept() {
     const v = ui.pending
@@ -847,6 +877,7 @@ export function useLink({
     selectTurn,
     accept,
     replacePosition,
+    reanchor,
     pauseForDialog,
     resumeDialog,
     saveProfile,

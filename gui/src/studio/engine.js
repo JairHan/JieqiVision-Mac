@@ -220,6 +220,22 @@ export function createEngine(native, prefs, events = {}) {
       alarm(3500, '引擎结束搜索超时')
     }
   }
+  // 本地局面库命中时直接发布一个完整结果，不发送 position / go。
+  // 自动走棋、箭头和候选仍读取同一组 ui 字段，因此无需改动它们的联动。
+  function present(p, result) {
+    if (closed || !result?.move || !Array.isArray(result.pv) || !result.pv.length)
+      return
+    cancel(true)
+    ui.phase = 'ready'
+    ui.fen = toFen(p)
+    ui.best = result.move
+    ui.pv = result.pv
+    ui.detail = ''
+    ui.elapsedMs = 0
+    ui.goal = 0
+    Object.assign(ui.progress, { depth: 0, nodes: 0, time: 0, nps: 0 })
+    log('★ 本地局面库命中 ' + result.move)
+  }
   function pump() {
     if (!queued || active || closed) return
     if (!session || ui.variant !== queued.p.variant) {
@@ -379,5 +395,15 @@ export function createEngine(native, prefs, events = {}) {
     clear()
     ui.phase = 'off'
   }
-  return { ui, receive, wake, search, cancel, finishNow, close, clearResult }
+  return {
+    ui,
+    receive,
+    wake,
+    search,
+    cancel,
+    finishNow,
+    present,
+    close,
+    clearResult,
+  }
 }

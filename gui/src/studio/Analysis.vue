@@ -35,6 +35,7 @@ const {
   showVariation,
   startAi,
   analysePiece,
+  clearAnalysisCache,
 } = inject('studio')
 const ui = link.ui
 const lines = computed(() =>
@@ -172,6 +173,10 @@ function number(n) {
           }}</b></span
         >
       </div>
+      <div v-if="s.analysisHit" class="library-hit" role="status">
+        <i aria-hidden="true" class="mdi mdi-database-check-outline"></i>
+        命中本地局面库，未重新调用引擎
+      </div>
     </section>
     <div
       v-if="e.phase === 'error' || (e.detail && e.phase !== 'ready')"
@@ -201,7 +206,7 @@ function number(n) {
           class="mdi"
           :class="active ? 'mdi-stop-circle-outline' : 'mdi-chart-line'"
         ></i
-        >{{ active ? '停止分析' : '开始分析' }}
+        >{{ active ? '停止分析' : s.analysisHit ? '重新分析' : '开始分析' }}
       </button>
       <button
         v-if="!ui.mode"
@@ -345,6 +350,29 @@ function number(n) {
           >预测应手</label
         >
       </div>
+      <div class="row compact spread library-row">
+        <label
+          class="switch"
+          title="开启后，分析完成的推荐会保存到本机；再次遇到相同局面、引擎和搜索限制时直接复用，不调用引擎。"
+        >
+          <input
+            type="checkbox"
+            v-model="prefs.analysisLibrary"
+            aria-label="本地局面库"
+          /><span></span>本地局面库</label
+        >
+        <span class="muted smalltext">{{
+          s.analysisCount ? '已保存 ' + s.analysisCount + ' 个局面' : '尚无缓存'
+        }}</span>
+        <button
+          v-if="s.analysisCount"
+          class="textlink"
+          title="清空全部本地保存的分析结果"
+          @click="clearAnalysisCache"
+        >
+          清空
+        </button>
+      </div>
       <div class="row compact spread">
         <button class="textlink" @click="openDialog('book')">开局库</button>
         <button class="textlink" @click="openDialog('log')">引擎输出</button>
@@ -358,5 +386,20 @@ function number(n) {
   gap: 4px;
   flex-wrap: wrap;
   row-gap: 8px;
+}
+.library-hit {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 9px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.library-hit .mdi {
+  font-size: 15px;
+}
+.library-row {
+  margin-top: 8px;
 }
 </style>

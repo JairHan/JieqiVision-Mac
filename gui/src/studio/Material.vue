@@ -1,7 +1,7 @@
 <script setup>
 import { inject, computed } from 'vue'
-import { names, side, team, darkCount, sumPool } from './position.js'
-const { s, pos, openPool, variant } = inject('studio')
+import { names, side, team, hidden, darkCount, sumPool } from './position.js'
+const { s, pos, openPool, variant, reviewCapture } = inject('studio')
 const dark = computed(() => variant.value === 'jieqi')
 const order = ['R', 'N', 'C', 'B', 'A', 'P']
 const count = (c) =>
@@ -18,10 +18,28 @@ const captured = computed(() => {
         s.ai !== 'off' &&
         (s.ai === 'both' || s.ai !== side(n.capture))
       const face = secret ? n.taken : n.capture || n.taken
+      const editable =
+        hidden(n.taken) &&
+        !secret &&
+        s.ai === 'off' &&
+        !s.review &&
+        !s.training &&
+        !s.pending
       arr.push({
         id: i,
         c: face,
-        title: n.label + ' · ' + team(side(face)) + names[face],
+        editable,
+        unknown: hidden(n.taken) && !n.capture,
+        title:
+          n.label +
+          ' · ' +
+          team(side(face)) +
+          names[face] +
+          (editable
+            ? hidden(n.taken) && !n.capture
+              ? ' · 点击确认身份'
+              : ' · 点击修改身份'
+            : ''),
       })
     }
   }
@@ -83,13 +101,20 @@ const label = (c) =>
     <details v-if="captured.length" class="capture-list">
       <summary>吃子记录 · {{ captured.length }} 枚</summary>
       <div>
-        <span
-          v-for="r in captured"
-          :key="r.id"
-          :class="side(r.c)"
-          :title="r.title"
-          >{{ names[r.c] }}</span
-        >
+        <template v-for="r in captured" :key="r.id">
+          <button
+            v-if="r.editable"
+            type="button"
+            :class="[side(r.c), { unknown: r.unknown }]"
+            :title="r.title"
+            @click="reviewCapture(r.id)"
+          >
+            {{ names[r.c] }}
+          </button>
+          <span v-else :class="side(r.c)" :title="r.title">{{
+            names[r.c]
+          }}</span>
+        </template>
       </div>
     </details>
   </section>

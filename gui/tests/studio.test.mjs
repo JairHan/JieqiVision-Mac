@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   initial,
   readFen,
@@ -24,6 +25,11 @@ import {
   ownSideFor,
   shouldSkipOpponentSearch,
 } from '../src/studio/analysisPolicy.js'
+import {
+  analysisKey,
+  makeAnalysisEntry,
+  usableAnalysis,
+} from '../src/studio/analysisLibrary.js'
 import { lessons } from '../src/studio/lessons.js'
 import {
   readText,
@@ -34,6 +40,7 @@ import {
   prune,
   documentFor,
   recordMoves,
+  changeCapture,
 } from '../src/studio/notation.js'
 
 const normal = () => initial('xiangqi')
@@ -121,6 +128,77 @@ test('从两手画面无法推断暗子身份时不捏造翻子，也不多扣�
   assert.equal(doc.nodes.length, 2)
   assert.equal(doc.nodes[1].pair.uci, 'a9a4')
   assert.throws(() => pgn(doc))
+})
+test('确认被吃暗子身份后同步更新暗池、吃子记录和后续局面', () => {
+  let p = initial('jieqi')
+  p = advance(p, 'h2e2', 'R')
+  p = advance(p, 'a9a8', 'r')
+  const move = 'b2b9',
+    [from, to] = parseMove(move)
+  const unknown = advance(p, move, 'N', '')
+  const known = advance(p, move, 'N', 'r')
+  assert.equal(unknown.captured.r || 0, 0)
+  assert.equal(known.captured.r, 1)
+  assert.equal(unknown.pool.r - known.pool.r, 1)
+
+  const doc = documentFor(p)
+  recordMoves(
+    doc,
+    [{ uci: move, reveal: 'N', capture: '', taken: p.cells[to], after: unknown }],
+    'manual',
+  )
+  const next = moves(unknown).find(
+    (m) => !hidden(unknown.cells[parseMove(m)[0]]),
+  )
+  const nextAfter = advance(unknown, next)
+  const nextAfterKnown = advance(known, next)
+  recordMoves(
+    doc,
+    [
+      {
+        uci: next,
+        reveal: '',
+        capture: '',
+        taken: unknown.cells[parseMove(next)[1]],
+        after: nextAfter,
+      },
+    ],
+    'manual',
+  )
+  assert.equal(doc.nodes[1].capture, '')
+  assert.equal(doc.nodes[2].fen, toFen(nextAfter))
+
+  const fixed = changeCapture(doc, 1, 'r')
+  assert.equal(fixed.nodes[1].capture, 'r')
+  assert.equal(fixed.nodes[1].fen, toFen(known))
+  assert.equal(fixed.nodes[2].fen, toFen(nextAfterKnown))
+  assert.equal(stateOf(fixed, 2).captured.r, 1)
+  // 原文档不被意外修改；错误阵营的身份和来自空池的身份会被拒绝。
+  assert.equal(doc.nodes[1].capture, '')
+  assert.equal(doc.nodes[2].fen, toFen(nextAfter))
+  assert.throws(() => changeCapture(doc, 1, 'R'), /暗子池/)
+  assert.throws(() => changeCapture(doc, 1, 'k'), /暗子池/)
+  const reset = changeCapture(fixed, 1, '')
+  assert.equal(reset.nodes[1].capture, '')
+  assert.equal(reset.nodes[1].fen, toFen(unknown))
+  assert.equal(reset.nodes[2].fen, toFen(nextAfter))
+})
+test('连线识别模块已注入被吃暗子确认回调，缺失时也不会中断识别', () => {
+  const studio = readFileSync(
+    new URL('../src/studio/useStudio.js', import.meta.url),
+    'utf8',
+  )
+  const linkCall = studio.match(/const link = useLink\(\{([\s\S]*?)\n\s*\}\)/)
+  assert(linkCall)
+  assert.match(linkCall[1], /\breviewCapture,/)
+  const link = readFileSync(
+    new URL('../src/studio/useLink.js', import.meta.url),
+    'utf8',
+  )
+  assert.match(
+    link,
+    /typeof reviewCapture === 'function' && reviewCapture\(id\)/,
+  )
 })
 test('已知轮次的快速双方着法、未知轮次歧义、投屏回执匹配', () => {
   const p = initial(),
@@ -526,6 +604,135 @@ test('自动分析按我方回合与电脑出招需求决定是否跳过对手',
     }),
     true,
   )
+})
+
+test('本地局面库只复用同引擎、同搜索限制的完全相同局面', () => {
+  const p = normal()
+  const answer = {
+    move: 'h2e2',
+    pv: [
+      {
+        rank: 1,
+        cp: 30,
+        mate: false,
+        pv: ['h2e2', 'h9g7'],
+        depth: 12,
+        nodes: 1000,
+        time: 500,
+        nps: 2000,
+        bound: false,
+        label: '红优 30',
+      },
+      {
+        rank: 2,
+        cp: 10,
+        mate: false,
+        pv: ['h0g2', 'h9g7'],
+        depth: 12,
+        nodes: 1000,
+        time: 500,
+        nps: 2000,
+        bound: false,
+        label: '红优 10',
+      },
+    ],
+  }
+  const options = { mode: 'time', ms: 1100, depth: 16 }
+  const key = analysisKey(p, 'pika-next', options)
+  const entry = makeAnalysisEntry({
+    key,
+    model: 'pika-next',
+    variant: 'xiangqi',
+    answer,
+  })
+  assert(entry)
+  const hit = usableAnalysis(entry, {
+    key,
+    model: 'pika-next',
+    p,
+    pv: 2,
+  })
+  assert.equal(hit.move, 'h2e2')
+  assert.equal(hit.pv.length, 2)
+  assert.equal(hit.pv[0].pv[0], 'h2e2')
+  assert.equal(
+    usableAnalysis(entry, { key, model: 'pika-next', p, pv: 3 }),
+    null,
+  )
+  assert.equal(
+    usableAnalysis(entry, { key, model: 'fairy', p, pv: 1 }),
+    null,
+  )
+  assert.equal(
+    usableAnalysis(entry, {
+      key: analysisKey(p, 'pika-next', { mode: 'time', ms: 5000 }),
+      model: 'pika-next',
+      p,
+      pv: 1,
+    }),
+    null,
+  )
+  assert.notEqual(
+    analysisKey(p, 'pika-next', { mode: 'time', ms: 5000 }),
+    key,
+  )
+  assert.notEqual(
+    analysisKey(p, 'pika-next', { mode: 'depth', depth: 18 }),
+    key,
+  )
+  assert.notEqual(analysisKey(p, 'pika', options), key)
+  assert.notEqual(
+    analysisKey(advance(p, 'h2e2'), 'pika-next', options),
+    key,
+  )
+  assert.notEqual(
+    analysisKey(p, 'pika-next', {
+      ...options,
+      engineFen: '4k4/9/9/9/9/9/9/9/9/4K4 w - -',
+    }),
+    key,
+  )
+  // 步数和回合计数不影响同一局面的命中。
+  assert.equal(
+    analysisKey({ ...p, half: 12, full: 30 }, 'pika-next', options),
+    key,
+  )
+  assert.equal(
+    makeAnalysisEntry({
+      key,
+      model: 'pika-next',
+      variant: 'xiangqi',
+      answer: { ...answer, move: 'a3a4' },
+    }),
+    null,
+  )
+})
+
+test('本地局面库结果可直接发布给箭头和自动走棋共用的引擎界面', () => {
+  const engine = createEngine(async () => {}, {})
+  try {
+    const p = normal()
+    const line = {
+      rank: 1,
+      cp: 33,
+      mate: false,
+      pv: ['h2e2', 'h9g7'],
+      depth: 12,
+      nodes: 1000,
+      time: 500,
+      nps: 2000,
+      bound: false,
+      label: '红优 33',
+    }
+    engine.present(p, { move: 'h2e2', pv: [line] })
+    assert.equal(engine.ui.phase, 'ready')
+    assert.equal(engine.ui.fen, toFen(p))
+    assert.equal(engine.ui.best, 'h2e2')
+    assert.deepEqual(engine.ui.pv, [line])
+    assert(engine.ui.lines.at(-1).includes('本地局面库'))
+  } finally {
+    engine.close()
+  }
 })
 
 test('固定时间和固定深度只在 bestmove 后发布最终结果', async () => {

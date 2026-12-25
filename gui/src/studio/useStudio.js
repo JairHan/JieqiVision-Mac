@@ -12,6 +12,7 @@ import {
   side,
   opp,
   team,
+  names,
   keys,
   homeBack,
   advance,
@@ -33,6 +34,7 @@ import {
   lineOf,
   append,
   recordMoves,
+  changeCapture,
   promote,
   prune,
   readText,
@@ -58,6 +60,15 @@ import {
   isOpponentTurn,
   shouldSkipOpponentSearch,
 } from './analysisPolicy.js'
+import {
+  analysisKey,
+  clearAnalysis,
+  countAnalysis,
+  makeAnalysisEntry,
+  readAnalysis,
+  storeAnalysis,
+  usableAnalysis,
+} from './analysisLibrary.js'
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
 import { readXQF, convertXQFToJieqiNotation } from '../utils/xqf'
@@ -83,6 +94,7 @@ export function useStudio() {
       pv: 3,
       auto: true,
       analyzeOpponent: false,
+      analysisLibrary: false,
       reviewMs: 450,
       reveal: 'random',
       hz: 12,
@@ -114,6 +126,7 @@ export function useStudio() {
     editing: null,
     brush: 'R',
     pending: null,
+    captureReview: null,
     preview: null,
     review: null,
     book: loadValue('book', {}),
@@ -126,6 +139,8 @@ export function useStudio() {
     showTools: false,
     playClock: { red: 0, black: 0, active: false, paused: false },
     analysisMode: '',
+    analysisHit: false,
+    analysisCount: 0,
   })
   const pos = computed(() => stateOf(s.doc))
   const current = computed(() => s.doc.nodes[s.doc.cursor])
@@ -157,6 +172,7 @@ export function useStudio() {
     clockBase = 0,
     job = 0,
     reviewId = 0,
+    analysisWriteWarned = false,
     disposed = false
   const engine = createEngine(native, prefs, {
     onDisconnect: () => {
@@ -283,6 +299,7 @@ export function useStudio() {
     ++job
     engine.cancel(reset, keepResult)
     s.analysisMode = ''
+    s.analysisHit = false
   }
   function stopReview() {
     if (!s.review) return
@@ -298,6 +315,8 @@ export function useStudio() {
     stopReview()
     stopReplay()
     stopSearch()
+    if (s.modal === 'capture') s.modal = ''
+    s.captureReview = null
     s.ai = 'off'
     s.playClock.active = false
     s.preview = null
@@ -314,6 +333,7 @@ export function useStudio() {
       !s.training &&
       !s.review &&
       !s.pending &&
+      !s.captureReview &&
       !s.preview &&
       !disposed &&
       !link.ui.paused &&
@@ -321,7 +341,44 @@ export function useStudio() {
       !result.value
     )
   }
-  function runSearch(force = false, extra = {}, manual = false) {
+  function rememberAnalysis(key, modelId, variantName, answer) {
+    const entry = makeAnalysisEntry({
+      key,
+      model: modelId,
+      variant: variantName,
+      answer,
+    })
+    if (!entry) return
+    storeAnalysis(entry)
+      .then(() => countAnalysis())
+      .then((count) => {
+        s.analysisCount = count
+      })
+      .catch(() => {
+        if (analysisWriteWarned) return
+        analysisWriteWarned = true
+        notify('本地局面库写入失败，请检查浏览器存储空间', true)
+      })
+  }
+  async function refreshAnalysisCount() {
+    try {
+      s.analysisCount = await countAnalysis()
+    } catch {
+      s.analysisCount = 0
+    }
+  }
+  async function clearAnalysisCache() {
+    try {
+      await clearAnalysis()
+      s.analysisCount = 0
+      if (s.analysisHit) s.analysisMode = ''
+      s.analysisHit = false
+      notify('已清空本地局面库')
+    } catch {
+      notify('无法清空本地局面库', true)
+    }
+  }
+  async function runSearch(force = false, extra = {}, manual = false, recompute = false) {
     if (!shouldAuto() || (!force && !prefs.auto && !playerAI())) return
     if (
       shouldSkipOpponentSearch({
@@ -356,6 +413,7 @@ export function useStudio() {
       }
     }
     s.analysisMode = extra.only ? '指定棋子' : player ? '电脑思考' : '局面分析'
+    s.analysisHit = false
     const settings = {
       mode: prefs.mode,
       depth: prefs.depth,
@@ -384,9 +442,43 @@ export function useStudio() {
     }
     if (player && settings.mode === 'time')
       settings.ms = Math.max(220, settings.ms)
+    const modelId = e.model || model.value.id
+    const pvCount = Math.min(5, Math.max(1, Math.floor(+settings.pv || 1)))
+    const cacheKey = extra.only ? '' : analysisKey(p, modelId, settings)
+    if (cacheKey && prefs.analysisLibrary && !recompute) {
+      let cached = null
+      try {
+        cached = usableAnalysis(await readAnalysis(cacheKey), {
+          key: cacheKey,
+          model: modelId,
+          p,
+          pv: pvCount,
+        })
+      } catch {}
+      if (!ok()) return
+      if (cached) {
+        const answer = {
+          move: cached.move,
+          pv: cached.pv,
+          main: cached.pv[0],
+          fen: toFen(p),
+        }
+        engine.present(p, answer)
+        s.analysisMode = '本地局面库'
+        s.analysisHit = true
+        saveScore(node, answer.main, answer.move)
+        if (player && playerAI() && shouldAuto()) {
+          aiTimer = setTimeout(() => {
+            if (ok() && playerAI() && shouldAuto()) move(answer.move, 'engine')
+          }, 135)
+        }
+        return
+      }
+    }
     engine.search(p, settings).then((answer) => {
       if (!ok()) return
       s.analysisMode = extra.only ? '指定棋子' : ''
+      s.analysisHit = false
       if (!answer) {
         if (player) {
           s.ai = 'off'
@@ -395,6 +487,8 @@ export function useStudio() {
         return
       }
       if (!extra.only) saveScore(node, answer.main, answer.move)
+      if (cacheKey && prefs.analysisLibrary && answer.main)
+        rememberAnalysis(cacheKey, modelId, p.variant, answer)
       if (player && playerAI() && shouldAuto()) {
         aiTimer = setTimeout(() => {
           if (ok() && playerAI() && shouldAuto()) move(answer.move, 'engine')
@@ -426,7 +520,7 @@ export function useStudio() {
       notify('请选择轮到哪方走棋')
       return
     }
-    runSearch(true, {}, true)
+    runSearch(true, {}, true, s.analysisHit)
   }
   function startAi(color) {
     if (link.ui.mode || s.editing || s.pending || s.training) return
@@ -584,28 +678,39 @@ export function useStudio() {
       capture = captured
     const dark = hidden(p.cells[from]),
       eatDark = hidden(p.cells[to])
+    // 同一树节点悔棋重走时保留已经揭晓的事实，不靠反复撤销抽新子。
+    const children = current.value.children.map((id) => s.doc.nodes[id])
+    const rememberedCapture =
+      eatDark && !capture && source === 'manual'
+        ? children.find(
+            (n) => n.move?.slice(2) === uci.slice(2) && p.pool[n.capture],
+          )?.capture || ''
+        : ''
+    const askReveal = dark && prefs.reveal === 'free'
+    const askCapture = eatDark && !rememberedCapture
     if (
-      (dark || eatDark) &&
       !s.pending &&
-      prefs.reveal === 'free' &&
-      source === 'manual'
+      source === 'manual' &&
+      (askReveal || askCapture)
     ) {
-      s.pending = { uci, source, dark, eatDark, reveal: '', capture: '' }
+      s.pending = {
+        uci,
+        source,
+        dark: askReveal,
+        eatDark,
+        reveal: '',
+        capture: rememberedCapture,
+      }
       s.selected = -1
       return
     }
-    // 同一树节点悔棋重走时保留已经揭晓的事实，不靠反复撤销抽新子。
-    const children = current.value.children.map((id) => s.doc.nodes[id])
     if (dark && !reveal)
       reveal =
         children.find(
           (n) => n.move?.slice(0, 2) === uci.slice(0, 2) && p.pool[n.reveal],
         )?.reveal || drawPiece(p.pool, p.turn)
-    if (eatDark && !capture && prefs.reveal === 'random')
-      capture =
-        children.find(
-          (n) => n.move?.slice(2) === uci.slice(2) && p.pool[n.capture],
-        )?.capture || drawPiece(p.pool, opp(p.turn))
+    // 被吃暗子的身份不能靠随机猜测。手动吃子会先询问，其他来源未知时保留未知。
+    if (eatDark && !capture) capture = rememberedCapture
     tick()
     if (result.value) return
     const after = advance(p, uci, reveal, capture)
@@ -631,6 +736,67 @@ export function useStudio() {
     if (!t || (t.dark && !t.reveal)) return
     s.pending = null
     move(t.uci, 'chosen', t.reveal, t.capture)
+  }
+  function reviewCapture(nodeId = s.doc.cursor) {
+    if (
+      s.editing ||
+      s.review ||
+      s.training ||
+      s.pending ||
+      s.modal ||
+      s.ai !== 'off' ||
+      variant.value !== 'jieqi'
+    )
+      return false
+    const node = s.doc.nodes[nodeId]
+    if (!node || node.parent < 0 || node.pair || !node.move) return false
+    const before = stateOf(s.doc, node.parent)
+    const [, to] = parseMove(node.move)
+    if (!hidden(before.cells[to]) || !hidden(node.taken)) return false
+    const victim = opp(before.turn)
+    const options = keys(victim)
+      .filter((c) => before.pool[c] > 0)
+      .map((c) => ({ c, n: before.pool[c] }))
+    if (!options.length) return false
+    s.captureReview = {
+      nodeId,
+      piece: node.capture || null,
+      options,
+      side: victim,
+      label: node.label,
+    }
+    s.modal = 'capture'
+    s.showTools = false
+    stopSearch()
+    return true
+  }
+  function confirmCaptureReview() {
+    const review = s.captureReview
+    if (!review || review.piece === null) return
+    if (
+      review.piece &&
+      !review.options.some((option) => option.c === review.piece)
+    ) {
+      notify('这个棋子已不在可选暗子池中', true)
+      return
+    }
+    try {
+      const updated = changeCapture(s.doc, review.nodeId, review.piece || '')
+      s.doc.nodes = updated.nodes
+      s.doc.date = Date.now()
+      s.captureReview = null
+      s.modal = ''
+      if (link.ui.mode && link.state.value) link.reanchor(stateOf(s.doc))
+      persist()
+      refresh()
+      notify(
+        review.piece
+          ? '已确认被吃暗子：' + names[review.piece]
+          : '已将该吃子记录改为未知',
+      )
+    } catch (error) {
+      notify(error.message || String(error), true)
+    }
   }
   let audio
   function tickSound(capture) {
@@ -961,6 +1127,10 @@ export function useStudio() {
     s.modal = ''
     s.showTools = false
     if (was === 'crop' || was === 'pool') link.resumeDialog()
+    if (was === 'capture') {
+      s.captureReview = null
+      if (!s.editing && !s.training) refresh()
+    }
     if (was === 'pool' && !link.ui.mode && !s.editing) refresh()
   }
   function openDialog(name) {
@@ -1209,6 +1379,7 @@ export function useStudio() {
     stopSearch,
     persist,
     runSearch,
+    reviewCapture,
   })
   const opponentTurn = computed(() =>
     isOpponentTurn({
@@ -1327,6 +1498,7 @@ export function useStudio() {
     clockTimer = setInterval(tick, 250)
     link.syncReader()
     engine.wake(variant.value)
+    refreshAnalysisCount()
     runSearch()
   })
   onUnmounted(() => {
@@ -1370,6 +1542,8 @@ export function useStudio() {
     handleSquare,
     move,
     acceptFlip,
+    reviewCapture,
+    confirmCaptureReview,
     step,
     jump,
     replay,
@@ -1409,6 +1583,7 @@ export function useStudio() {
     applySettings,
     changeBranch,
     bookAction,
+    clearAnalysisCache,
     compact,
     exercise,
   }

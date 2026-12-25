@@ -1519,7 +1519,8 @@ body:has(.studio) {
   gap: 7px;
   padding: 9px 0 2px;
 }
-.studio .capture-list span {
+.studio .capture-list span,
+.studio .capture-list button {
   background: var(--faint);
   border: 1px solid var(--border);
   border-radius: 50%;
@@ -1532,7 +1533,21 @@ body:has(.studio) {
     'Kaiti SC',
     serif;
 }
-.studio .capture-list span.black {
+.studio .capture-list button {
+  cursor: pointer;
+  color: var(--ink);
+}
+.studio .capture-list button.unknown {
+  border-style: dashed;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.studio .capture-list button:hover {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.studio .capture-list span.black,
+.studio .capture-list button.black:not(.unknown) {
   color: var(--ink);
 }
 
