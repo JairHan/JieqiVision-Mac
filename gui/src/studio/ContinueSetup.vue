@@ -229,13 +229,13 @@ function move(i, d) {
             >
             <label class="field"
               >触发时机<select v-model="draft.trigger">
-                <option value="result">终局或结算页</option>
-                <option value="panel">也识别遮挡棋盘的弹窗</option>
-                <option value="button">指定按钮出现时</option>
+                <option value="button">持续检测 · 含认输和超时</option>
+                <option value="result">仅确认终局或结算页后</option>
+                <option value="panel">确认终局或棋盘被遮挡后</option>
               </select></label
             >
             <p class="smalltext muted" v-if="draft.trigger === 'button'">
-              用于超时、认输后仍显示原棋盘的结算页。只选对局中不会出现的专用按钮，避免常驻控件触发续盘。
+              无需等到将死。连续两帧匹配后才点击。只录制结算时独有的「再来一局」等按钮，避免常驻控件。
             </p>
             <label class="field"
               >点击间隔<select v-model.number="draft.delay">

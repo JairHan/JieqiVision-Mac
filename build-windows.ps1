@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Builds JieqiVision from source on Windows 10/11 x64.
+Builds QiMou from source on Windows 10/11 x64.
 
 .DESCRIPTION
 Checks the native toolchain, restores checksum-verified assets and dependencies,
@@ -8,7 +8,7 @@ builds the C++ host, reader and chess engines, builds the WebView2 frontend,
 runs the tests and optionally creates a standalone package.
 
 .PARAMETER Package
-Create the standalone vendor\dist\studio\JieqiVision application directory.
+Create the standalone vendor\dist\studio\QiMou application directory.
 
 .PARAMETER Clean
 Remove compiled outputs and previous packages before building. Downloaded assets,
@@ -321,9 +321,9 @@ function Remove-BuildOutputs {
         'gui\dist',
         'vendor\www',
         'vendor\engines',
-        'vendor\dist',
+        'vendor\dist\studio\QiMou',
         'vendor\pack',
-        'vendor\JieqiVision.spec',
+        'vendor\QiMou.spec',
         'vendor\PikaJieQi.exe',
         'vendor\reader.dll',
         'vendor\reader.lib',
@@ -580,7 +580,7 @@ try {
         $packageArgs = [string[]]@('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $packageScript, '-DistPath', $distFull)
         if ($SkipTests) { $packageArgs += '-SkipTests' }
         Invoke-Native -FilePath 'powershell.exe' -ArgumentList $packageArgs -Activity 'Build the PyInstaller onedir package and run its WebView2 check'
-        $artifactPath = Join-Path $distFull 'JieqiVision\JieqiVision.exe'
+        $artifactPath = Join-Path $distFull 'QiMou\QiMou.exe'
         if (!(Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
             throw ("Packaging completed without producing {0}." -f $artifactPath)
         }
@@ -593,7 +593,7 @@ try {
     foreach ($timing in $script:StageTimings) { Write-Host ("  {0}" -f $timing) }
     if ($Package) {
         Write-Host ("Standalone application: {0}" -f $artifactPath)
-        Write-Host ("Keep the entire folder next to {0}; run JieqiVision.exe from there." -f 'JieqiVision.exe')
+        Write-Host ("Keep the entire folder next to {0}; run QiMou.exe from there." -f 'QiMou.exe')
     } else {
         Write-Host ("Source build ready. Launch it with: {0}" -f (Join-Path $Root 'start-windows.cmd'))
         Write-Host 'Use -Package to also create a standalone application directory.'

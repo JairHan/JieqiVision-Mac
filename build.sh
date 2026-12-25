@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ort=vendor/onnxruntime-osx-arm64-1.32.0
-a="$PWD/JieqiVision.app/Contents"
+a="$PWD/棋眸.app/Contents"
 mkdir -p "$a"/{Resources,MacOS,Frameworks}
-clang++ -std=c++17 -mmacosx-version-min=14.4 -fobjc-arc -O2 -I"$ort/include" -L"$ort/lib" -Wl,-rpath,@executable_path/../Frameworks -lonnxruntime -framework Cocoa -framework Carbon -framework ApplicationServices -framework QuartzCore -framework WebKit -framework ScreenCaptureKit -framework CoreImage -framework CoreVideo -framework CoreMedia -framework UniformTypeIdentifiers Main.mm -o "$a/MacOS/JieqiVision"
+clang++ -std=c++17 -mmacosx-version-min=14.4 -fobjc-arc -O2 -I"$ort/include" -L"$ort/lib" -Wl,-rpath,@executable_path/../Frameworks -lonnxruntime -framework Cocoa -framework Carbon -framework ApplicationServices -framework QuartzCore -framework WebKit -framework ScreenCaptureKit -framework CoreImage -framework CoreVideo -framework CoreMedia -framework UniformTypeIdentifiers Main.mm -o "$a/MacOS/QiMou"
 cp "$ort/lib/libonnxruntime.1.32.0.dylib" "$a/Frameworks/libonnxruntime.1.dylib"
 cp res/source/src/PikaJieQi "$a/MacOS/"
 # 普通象棋走标准版 Pikafish，模型路径固定在应用资源目录，换机后也不依赖开发机。

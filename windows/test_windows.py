@@ -3,6 +3,8 @@ import re
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
 from PIL import Image
@@ -174,6 +176,72 @@ class Tests(unittest.TestCase):
         self.assertEqual(capture.points(frame, grid, "a0i9", True), [(425, 25), (25, 475)])
         with self.assertRaises(ValueError):
             capture.points(frame, [50, 20, 50, 50], "a0i9", False)
+
+    def test_move_recovery(self):
+        # 用模拟前台和窗口消息接收器验证换局、暂停与去重，不向桌面发消息。
+        events = []
+        target = (131, "game")
+        foreground = [131]
+        gui = SimpleNamespace(
+            GetForegroundWindow=lambda: foreground[0], error=OSError,
+            ClientToScreen=lambda hwnd, pt: pt, ScreenToClient=lambda hwnd, pt: pt,
+            WindowFromPoint=lambda pt: 131, GetClientRect=lambda hwnd: (0, 0, 450, 500),
+            PostMessage=lambda child, op, flags, pt: events.append((op, pt)),
+        )
+        clock = SimpleNamespace(monotonic=lambda: 100, sleep=lambda _: None)
+        with patch.multiple(capture, gui=gui, size=lambda t: (450, 500), time=clock,
+                            win32api=SimpleNamespace(MAKELONG=lambda x,y: (x,y)),
+                            win32con=SimpleNamespace(WM_MOUSEMOVE=1, WM_LBUTTONDOWN=2, WM_LBUTTONUP=3)):
+            ctl = capture.Moves(lambda *_: None)
+            ctl.ready = True
+            key = ctl.arm(target, "red")
+            frame = {"grid":[25,25,400,450], "source":[0,0,450,500]}
+            data = dict(fen="start w - - 0 1", move="a0i9", key=key, flipped=False,
+                        ticket="one", grid=[25,25,50,50], side="red")
+            def proof(stamp=100):
+                ctl.command("position fen " + data["fen"])
+                ctl.command("go movetime 300")
+                ctl.result("bestmove a0i9")
+                ctl.proof = ("one", stamp, frame, ctl.epoch)
+            proof(98)
+            self.assertIn("defer",ctl.play(target,data))
+            self.assertEqual(events,[])
+            proof()
+            self.assertTrue(ctl.play(target,data))
+            self.assertTrue(ctl.play(target,data))
+            self.assertEqual([op for op,pt in events],[1,2,3,1,2,3])
+            ctl.invalidate_search()
+            ctl.round(target,data,False)
+            foreground[0] = 222
+            self.assertTrue(ctl.round(target,data,True)["waiting"])
+            foreground[0] = 131
+            self.assertTrue(ctl.round(target,data,True)["ready"])
+            self.assertEqual(ctl.posted,data["fen"])
+            self.assertTrue(ctl.round(target,{**data,"newGame":True,"side":"black"},True)["ready"])
+            self.assertIsNone(ctl.posted)
+            self.assertEqual(ctl.side,"b")
+            self.assertRaises(ValueError,ctl.round,(132,"other"),data,True)
+            ctl.round(target,data,True)
+            proof()
+            # 在选子后打断本手，保证有配对的抬起且不会盲目补发落点。
+            def pause(seconds):
+                if seconds > .1:
+                    ctl.round(target,data,False)
+            clock.sleep = pause
+            self.assertIn("partial",ctl.play(target,data))
+            self.assertEqual(len(events),9)
+            self.assertEqual(events[-1][0],3)
+            ctl.reset()
+            self.assertRaises(ValueError,ctl.round,target,data,True)
+
+    def test_perspective_coordinates(self):
+        frame = dict(grid=[25,25,400,450], source=[0,0,450,500])
+        frame["points"] = [[25+50*(i%9),25+50*(i//9)] for i in range(90)]
+        frame["points"][81]=[27,470]
+        self.assertEqual(capture.points(frame,[25,25,50,50],"a0i9",False),[(27,470),(425,25)])
+        frame["points"][81]=[150,470]
+        with self.assertRaises(ValueError):
+            capture.points(frame,[25,25,50,50],"a0i9",False)
 
     def test_storage(self):
         with tempfile.TemporaryDirectory() as folder:

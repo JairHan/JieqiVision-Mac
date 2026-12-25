@@ -11,6 +11,11 @@ def check(host):
     w = host.window
     try:
         for _ in range(100):
+            if w.evaluate_js("typeof window.onStudyAction === 'function'"):
+                break
+            time.sleep(.1)
+        w.run_js("window.onStudyAction(5)")
+        for _ in range(100):
             if w.evaluate_js("!!document.querySelector('[marker-end]')"):
                 break
             time.sleep(.1)

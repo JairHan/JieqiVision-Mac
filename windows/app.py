@@ -1,4 +1,4 @@
-"""Local WebView2 host for JieqiVision."""
+"""Local WebView2 host for QiMou."""
 import base64
 from collections import deque
 import io
@@ -37,8 +37,7 @@ class Engine:
         self.profile = None
 
     def stop(self):
-        self.moves.reset()
-        self.moves.command("quit")
+        self.moves.invalidate_search()
         proc, self.proc = self.proc, None
         if proc and proc.poll() is None:
             proc.terminate()
@@ -63,10 +62,10 @@ class Engine:
                     self.moves.result(line)
                     self.emit("onStudioEngine", dict(id=profile.session, text=line))
         if self.proc is proc:
-            self.moves.reset()
+            self.moves.invalidate_search()
             self.emit("onStudioEngine", dict(id=profile.session, exited=True))
 
-    def send(self, cmd):
+    def send(self, cmd, finish=False):
         if (len(cmd) > 65536 or re.search(r"[\r\n\0]", cmd)
                 or not re.match(r"^(uci|ucinewgame|isready|quit|go|stop|position|setoption|ponderhit|banmoves)( |$)", cmd)
                 or re.match(r"setoption\s+name\s+(Debug\s+Log\s+File|EvalFile)", cmd, re.I)):
@@ -79,7 +78,9 @@ class Engine:
         wire = self.profile.command(cmd)
         if not wire:
             return
-        self.moves.command(cmd)
+        # 主动收束思考的 stop 仍需接收当前 bestmove，用于独立复核和落子。
+        if not (cmd == "stop" and finish):
+            self.moves.command(cmd)
         self.proc.stdin.write(wire+"\n")
         self.proc.stdin.flush()
 
@@ -168,6 +169,7 @@ class Host:
 
     def close(self):
         self.closed.set()
+        self.moves.reset()
         self.wake.set()
         self.engine.stop()
 
@@ -183,7 +185,10 @@ class Host:
         elif op == "stop":
             self.engine.stop()
         elif op == "send":
-            self.engine.send(data["text"])
+            if data.get("finish") and data["text"] == "stop":
+                self.engine.send("stop", finish=True)
+            else:
+                self.engine.send(data["text"])
         elif op == "copy":
             win32clipboard.OpenClipboard(self.window.native.Handle.ToInt64())
             try:
@@ -288,16 +293,32 @@ class Host:
             return self.moves.arm(self.target, data["side"])
         elif op == "disarm":
             self.moves.reset()
+        elif op in ("holdMove", "resumeMove"):
+            return self.moves.round(self.target, data, op == "resumeMove")
         elif op == "recheck":
-            self.moves.check(self.target, data)
-            started = time.monotonic()
-            frame = self.scan(capture.grab(self.target), self.rect)
-            self.moves.check(self.target, data)
+            target, epoch = self.target, self.moves.epoch
+            self.moves.verify_key(target, data)
+            if self.moves.posted and self.moves.posted == data["fen"]:
+                return dict(sent=True)
+            if win32gui.GetForegroundWindow() != target[0]:
+                return dict(retry=True, waiting=True, reason="等待原投屏回到前台")
+            if self.moves.held or self.moves.fen != data["fen"] or self.moves.best != data["move"]:
+                return dict(retry=True, rebind=True, reason="引擎着法已过期")
+            try:
+                self.moves.check(target, data)
+                started = time.monotonic()
+                frame = self.scan(capture.grab(target), self.rect)
+                self.moves.check(self.target, data)
+            except (ValueError, win32gui.error):
+                self.moves.verify_key(self.target, data)
+                return dict(retry=True, reason="等待原窗口恢复")
+            if epoch != self.moves.epoch or frame.get("error"):
+                return dict(retry=True, reason="等待清晰的新棋盘")
             ticket = secrets.token_hex(16)
-            self.moves.proof = (ticket, started, frame)
+            self.moves.proof = (ticket, started, frame, epoch)
             return dict(frame=frame, ticket=ticket)
         elif op == "play":
-            self.moves.play(self.target, data)
+            return self.moves.play(self.target, data)
         else:
             raise ValueError("未知操作")
         return True
@@ -310,7 +331,7 @@ def main(test=None):
     dpi = capture.user.GetDpiForSystem() / 96
     width = min(1320, int(capture.user.GetSystemMetrics(0)/dpi)-40)
     height = min(920, int(capture.user.GetSystemMetrics(1)/dpi)-80)
-    window = host.window = webview.create_window("揭棋识别 · JieqiVision", PAGE,
+    window = host.window = webview.create_window("棋眸 · QiMou", PAGE,
                             width=width, height=height, min_size=(min(width, 960), min(height, 680)))
     window.expose(host.request)
 

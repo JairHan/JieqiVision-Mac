@@ -12,11 +12,12 @@ import {
   parseMove,
   pvText,
 } from './position.js'
-import { labelScore } from './engine.js'
 import Material from './Material.vue'
 const {
   s,
   prefs,
+  scoreText,
+  scoreTone,
   variant,
   link,
   e,
@@ -51,9 +52,7 @@ const lines = computed(() =>
       : [],
 )
 const active = computed(() => e.phase === 'thinking' || e.phase === 'stopping')
-const metrics = computed(
-  () => score.value || (active.value ? e.progress : {}),
-)
+const metrics = computed(() => score.value || (active.value ? e.progress : {}))
 const moveOf = computed(() =>
   e.fen === current.value.fen ? e.best || e.pv[0]?.pv[0] : score.value?.move,
 )
@@ -68,7 +67,13 @@ const blocked = computed(
     s.autoReplay ||
     s.preview ||
     s.ai !== 'off' ||
-    (ui.mode && (!ui.known || ui.paused)) ||
+    (ui.mode &&
+      (!ui.known ||
+        ui.paused ||
+        ui.phase !== 'locked' ||
+        ui.manual ||
+        link.series.state.triggered ||
+        link.series.state.checkingButton)) ||
     result.value,
 )
 const limit = computed(() =>
@@ -111,7 +116,7 @@ function darkSummary(m) {
 }
 function setRange(n) {
   prefs.pv = n
-  if (!blocked.value) refresh(true)
+  if (!blocked.value && e.phase !== 'off') refresh(true)
 }
 function changeOpponent() {
   // 我方回合无需打断当前分析；对手回合立即按新开关开始或停止。
@@ -141,8 +146,9 @@ function number(n) {
         <span
           v-if="score"
           class="eval"
-          :class="score.cp > 0 ? 'red' : score.cp < 0 ? 'black' : ''"
-          >{{ labelScore(score.cp, score.mate) }}</span
+          :class="scoreTone(score)"
+          title="我方得分，正分表示我方占优"
+          >{{ scoreText(score) }}</span
         >
       </div>
       <div class="row best-line">
@@ -165,8 +171,7 @@ function number(n) {
         <span
           >节点 <b>{{ number(metrics.nodes) }}</b></span
         >
-        <span
-          title="引擎上一次报告的搜索用时"
+        <span title="引擎上一次报告的搜索用时"
           >引擎用时
           <b>{{
             metrics.time ? (metrics.time / 1000).toFixed(2) + ' s' : '—'
@@ -290,9 +295,12 @@ function number(n) {
               <b>{{ notation(pos, entry.pv[0]) }}</b>
               <span class="mono muted smalltext">{{ entry.pv[0] }}</span>
               <span class="spacer"></span
-              ><b class="smalltext" :class="{ red: entry.cp > 0 }">{{
-                labelScore(entry.cp, entry.mate)
-              }}</b>
+              ><b
+                class="smalltext"
+                :class="scoreTone(entry)"
+                title="我方得分"
+                >{{ scoreText(entry) }}</b
+              >
             </div>
             <div class="pv ellipsis" :title="entry.pv.join(' ')">
               {{

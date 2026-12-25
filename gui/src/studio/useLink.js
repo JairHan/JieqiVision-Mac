@@ -102,6 +102,7 @@ export function useLink({
     isStopping: computed(() => e.phase === 'stopping'),
     isPondering: computed(() => false),
   }
+  let series
   const actionable = computed(
     () =>
       ui.locked &&
@@ -113,6 +114,8 @@ export function useLink({
       !ui.manual &&
       ui.phase === 'locked' &&
       !ui.pending &&
+      !series?.state.checkingButton &&
+      !series?.state.triggered &&
       !s.modal,
   )
   const control = useWindowPlay({
@@ -132,15 +135,20 @@ export function useLink({
       actionable.value && state.value?.board === pack(pos.value.cells),
     gap: () => prefs.gap,
     stable: actionable,
+    resilient: true,
+    checkingButton: () =>
+      !!(series?.state.checkingButton || series?.state.triggered),
     route: () => ui.route,
     device: () => ui.device,
   })
-  const series = useSeries({
+  series = useSeries({
     s,
     ui,
     control,
+    native,
     variant,
     gameResult,
+    stopSearch,
     notify,
     event,
     pauseForDialog,
@@ -153,6 +161,7 @@ export function useLink({
   let recheck = 0,
     round = 0,
     waitStart = 0,
+    startingBoard = '',
     lastSaved = '',
     dialogWasPaused = false
   function event(msg) {
@@ -219,7 +228,8 @@ export function useLink({
     ui.unclear++
     ui.detail = message
     if (kind === 'covered') {
-      control.hold('结算中，自动走棋等待下一局', true)
+      // 临时盖住网格并不能证明对局已结束，原盘恢复清晰后也应能继续走。
+      control.hold('画面遮挡中，恢复后自动核对棋盘')
       stopSearch(false)
       clearWait()
       ui.message = '结算中，等待下一局'
@@ -268,6 +278,8 @@ export function useLink({
           ui.region &&
           ui.currentProfile &&
           !v &&
+          !control.armed.value &&
+          !control.arming.value &&
           !series.state.armed &&
           !series.state.plan &&
           !gameResult.value
@@ -284,6 +296,7 @@ export function useLink({
     const prior = state.value,
       soft = outcome.soft
     if (outcome.kind === 'start') {
+      startingBoard = v.board
       if (prior) archive()
       if (prior || series.state.triggered) series.nextBoard()
       // 换局清空棋谱与旧落子授权，但保留本次连线中用户打开的两个开关。
@@ -360,7 +373,7 @@ export function useLink({
       if (steps.length > 1) ui.message = label
       refresh()
     } else if (outcome.kind === 'rejoin') {
-      control.off('已接回分析，需重新核对后开启自动走棋')
+      control.hold('断流后已接回，正在复核棋盘', false, true)
       const before = s.doc.cursor
       append(s.doc, {
         label: '断流后接回',
@@ -378,7 +391,7 @@ export function useLink({
       event('后续合法着法已验证，保留缺步标记并恢复分析')
       refresh()
     } else if (outcome.kind === 'finishSlide') {
-      control.off('走子动画已校正，请确认后重新开启')
+      control.hold('落点已校正，正在复核棋盘', false, true)
       const n = s.doc.nodes[s.doc.cursor]
       if (n.parent >= 0 && n.source === 'link' && !n.children.length) {
         prune(s.doc, s.doc.cursor)
@@ -395,7 +408,8 @@ export function useLink({
       event('已校正滑动中的落点')
       refresh()
     } else if (outcome.kind === 'repair') {
-      control.off('已修正识别，请核对后再开启')
+      // 棋子身份纠正并不能证明已经走子，保留尚未回读的落子请求。
+      control.hold('局面已修正，正在复核棋盘')
       state.value = v
       append(s.doc, {
         label: outcome.message,
@@ -413,12 +427,19 @@ export function useLink({
       locked(v, soft)
       event('棋盘方向已更新')
     } else if (outcome.kind === 'same') {
-      const resume = ui.phase !== 'locked' && ui.phase !== 'soft'
+      const resume = ui.phase !== 'locked'
       if (!soft && (state.value?.uncertain || state.value?.manualReview))
         state.value = v
       locked(v, soft)
       // 原局面复原不清空评分或不断打断搜索。
-      if (resume && ui.known && !e.best && e.phase === 'ready' && !e.pv.length)
+      if (
+        resume &&
+        ui.phase === 'locked' &&
+        ui.known &&
+        !e.best &&
+        ['off', 'ready'].includes(e.phase) &&
+        !e.pv.length
+      )
         runSearch()
     }
   }
@@ -482,8 +503,15 @@ export function useLink({
       sequence: frame.sequence,
       photo: ui.mode === 'image',
       preferredTurn: ui.preferredTurn,
-      expected: control.expectedMove(),
+      expected: control.expectedForFollow(),
       finished: !!gameResult.value || series.state.triggered,
+      restartBoard:
+        series.state.triggered &&
+        series.state.awaiting &&
+        frame.seriesClear &&
+        !frame.cached
+          ? startingBoard
+          : '',
       nextSide: v.flipped ? 'black' : 'red',
       presetSide: series.configuredSide(v.flipped ? 'black' : 'red'),
     })
@@ -513,6 +541,7 @@ export function useLink({
     }
     clearWait()
     follower.reset()
+    startingBoard = ''
     state.value = null
     ui.pending = null
     ui.estimated = false
@@ -536,7 +565,7 @@ export function useLink({
         notify(info.message, true)
         return
       }
-      control.off('投屏不可用')
+      control.hold('正在等待原窗口恢复')
       clearWait()
       ui.phase = 'lost'
       ui.blockedSeq = ui.latestSeq
@@ -591,13 +620,7 @@ export function useLink({
     if (!state.value) return
     if (control.armed.value && control.expectedMove())
       return notify('正在等待上一手回读，请先停止自动走棋再校正')
-    if (
-      control.armed.value &&
-      ui.known &&
-      !ui.estimated &&
-      pos.value.turn === color
-    )
-      return
+    if (ui.known && !ui.estimated && pos.value.turn === color) return
     const next = { ...pos.value, turn: color }
     const err = validate(next)
     if (err) return notify(err, true)
@@ -832,7 +855,42 @@ export function useLink({
       notify(ok ? '已在本机保留本帧错例' : '暂时无法保存，请等画面更新', !ok)
     })
   }
+  let supervision = 0,
+    lastProbe = 0
+  function supervise() {
+    // 普通侦听器负责即时响应。这个低频检查覆盖静止棋盘、后台延迟以及错过一次状态通知的情况。
+    if (
+      ui.mode !== 'live' ||
+      ui.paused ||
+      ui.crop ||
+      s.modal ||
+      control.posting() ||
+      series.state.checkingButton
+    )
+      return
+    if (!control.armed.value && !series.state.armed) return
+    if (!actionable.value || series.state.triggered) {
+      const now = performance.now()
+      if (
+        !recheck &&
+        now - lastProbe > 1800 &&
+        (['soft', 'settling', 'covered', 'lost'].includes(ui.phase) ||
+          series.state.triggered)
+      ) {
+        lastProbe = now
+        native('retry').catch(() => {})
+      }
+      return
+    }
+    if (!control.armed.value || !prefs.auto || control.expectedMove()) return
+    if (e.phase === 'off' || e.phase === 'error') {
+      engine.wake(variant.value)
+      return
+    }
+    control.recover()
+  }
   onMounted(() => {
+    supervision = setInterval(supervise, 900)
     window.onScanBoxes = onFrame
     window.onScanStatus = onStatus
     window.onSampleStatus = (value) => (ui.samples = value)
@@ -842,12 +900,13 @@ export function useLink({
       ui.blockedSeq = ui.latestSeq
       ui.message = '共享流暂时中断，正在尝试恢复'
       event(ui.message)
-      control.off()
+      control.hold('共享流暂时中断，正在自动恢复')
       stopSearch(false)
     }
     samples()
   })
   onUnmounted(() => {
+    clearInterval(supervision)
     clearWait()
     if (ui.mode) native('end').catch(() => {})
     delete window.onScanBoxes
@@ -863,10 +922,11 @@ export function useLink({
     actionable,
     syncReader,
     switchVariant,
-    follow: (id) => safe(async () => {
-      ui.choices = null
-      await native('follow', { id })
-    }),
+    follow: (id) =>
+      safe(async () => {
+        ui.choices = null
+        await native('follow', { id })
+      }),
     action,
     stop,
     pause,

@@ -1,4 +1,4 @@
-/* Studio owns the page reset, including native form controls. */
+/* 两个平台都使用工作台自己的表单样式，Windows 无需加载经典界面。 */
 body, .studio *, .studio *::before, .studio *::after {
   margin: 0;
   padding: 0;
@@ -431,9 +431,20 @@ body:has(.studio) {
   margin-right: 14px;
 }
 .studio .identity strong {
-  font-size: 17px;
-  letter-spacing: 0.02em;
+  font-size: 19px;
+  letter-spacing: 0.04em;
   white-space: nowrap;
+}
+.studio .identity .roman-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.015em;
+}
+@media (max-width: 1024px) {
+  .studio .identity .roman-name {
+    display: none;
+  }
 }
 .studio .mode-switch button {
   padding: 6px 19px;

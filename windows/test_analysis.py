@@ -13,8 +13,8 @@ def check(host):
     sent = []
     send = host.engine.send
 
-    def record(cmd):
-        send(cmd)
+    def record(cmd, **options):
+        send(cmd, **options)
         if cmd.startswith("go "):
             sent.append(cmd)
 
@@ -79,6 +79,9 @@ def check(host):
 
     host.engine.send = record
     try:
+        wait(lambda: w.evaluate_js("typeof window.onStudyAction === 'function'"))
+        assert host.engine.proc is None and not sent
+        w.run_js("window.onStudyAction(5)")
         wait(lambda: bool(host.moves.best) and not board_state()["running"])
         assert w.evaluate_js("!document.querySelector('.thinking-time')")
         first = board_state()

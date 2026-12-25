@@ -1,6 +1,7 @@
 // 只在用户选中的实时窗口内取样。帧号将模型输出和同一张棋盘图绑定，避免异步回调串帧。
 -(NSURL *)samplesDirectory {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    // 继续读取旧版的采样与归档目录，避免拆分已有样本及容量统计。
     return [base URLByAppendingPathComponent:@"JieqiBox/识别样本" isDirectory:YES];
 }
 -(void)startSamples {

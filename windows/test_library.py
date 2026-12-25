@@ -68,6 +68,9 @@ def check(host):
 
     host.engine.send = record
     try:
+        wait(lambda: w.evaluate_js("typeof window.onStudyAction === 'function'"))
+        assert host.engine.proc is None and not sent
+        w.run_js("window.onStudyAction(5)")
         wait(lambda: bool(host.moves.best) and not state()["running"])
         w.run_js("document.querySelector('.analysis-tools').open = true")
         wait(lambda: state()["count"] == "尚无缓存")
@@ -136,12 +139,15 @@ def check(host):
         def reloaded():
             try:
                 return w.evaluate_js(
-                    "window.__libraryReloadMarker === undefined && !!document.querySelector('.library-hit')"
+                    "window.__libraryReloadMarker === undefined && document.querySelectorAll('.man').length === 32"
                 )
             except Exception:
                 return False
 
         wait(reloaded)
+        # 新版启动时引擎待命，刷新后需再次主动请求分析才会查本地库。
+        w.run_js("window.onStudyAction(5)")
+        wait(lambda: state()["hit"] and not state()["running"])
         w.run_js("document.querySelector('.analysis-tools').open = true")
         wait(lambda: state()["count"] == "已保存 2 个局面")
         persisted = state()

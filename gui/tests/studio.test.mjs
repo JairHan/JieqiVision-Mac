@@ -19,7 +19,12 @@ import {
   estimatePool,
 } from '../src/studio/position.js'
 import { paths, Follower } from '../src/studio/continuity.js'
-import { createEngine, parseInfo, parseProgress } from '../src/studio/engine.js'
+import {
+  createEngine,
+  parseInfo,
+  labelScore,
+  parseProgress,
+} from '../src/studio/engine.js'
 import {
   isOpponentTurn,
   ownSideFor,
@@ -297,12 +302,26 @@ test('全部内置练习只存在一个一步将死解', () => {
       assert.deepEqual(wins, [answer])
     }
 })
-test('评分始终从红方视角显示', () => {
-  assert.equal(parseInfo('info depth 7 score cp 54 pv b2e2', 'black').cp, -54)
-  assert.equal(
-    parseInfo('info depth 7 score mate -3 pv b2e2', 'black').label,
-    '红胜 M3',
-  )
+test('评分以红方为存储基准，以我方为显示视角，轮到对方不倒转', () => {
+  const black = parseInfo('info depth 7 score cp 54 pv b2e2', 'black')
+  assert.equal(black.cp, -54)
+  assert.equal(labelScore(black.cp, false, 'black'), '+54')
+  assert.equal(labelScore(black.cp, false, 'red'), '-54')
+  assert.equal(labelScore(0, false, 'black'), '0')
+  assert.equal(labelScore(null, false, 'red'), '待分析')
+  const saved = parseInfo('info depth 7 score mate -3 pv b2e2', 'black')
+  assert.equal(labelScore(saved.cp, saved.mate, 'red'), '3步杀')
+  assert.equal(labelScore(saved.cp, saved.mate, 'black'), '对方3步杀')
+  for (const us of ['black', 'red']) {
+    const win = parseInfo('info score mate 1 pv b2e2', us)
+    const loss = parseInfo('info score mate -1 pv b2e2', us)
+    assert.equal(labelScore(win.cp, true, us), '绝杀')
+    assert.equal(labelScore(loss.cp, true, us), '对方绝杀')
+    assert.equal(
+      labelScore(parseInfo('info score mate 0 pv b2e2', us).cp, true, us),
+      '我方被将死',
+    )
+  }
 })
 test('引擎查询被新查询取代，停算回执与过期进程不能写回', async () => {
   const log = []
@@ -471,7 +490,8 @@ test('生成普通象棋引擎着法集只接受符合规则的本地走法', as
 })
 
 test('思考计时仅包含本次搜索，忽略排队、停止回执和旧局面时间', async (t) => {
-  let now = 1000, id
+  let now = 1000,
+    id
   t.mock.method(performance, 'now', () => now)
   const engine = createEngine(async (op, msg) => {
     if (op === 'start') id = msg.session
@@ -510,7 +530,7 @@ test('长搜仅在节点增加时续期，停止后进度消息不能覆盖停�
   const engine = createEngine(async (op, msg) => {
     if (op === 'start') id = msg.session
   }, {})
-  const frame = text => engine.receive({ id, text })
+  const frame = (text) => engine.receive({ id, text })
   try {
     engine.search(initial(), { mode: 'depth', depth: 25, pv: 3 })
     frame('uciok')
@@ -534,16 +554,78 @@ test('长搜仅在节点增加时续期，停止后进度消息不能覆盖停�
   }
 })
 
+test('自动走棋限时只收束当前搜索，仍须等合法 bestmove，取消时不能重用', async (t) => {
+  const calls = [],
+    timers = []
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    timers.push({ fn, ms })
+    return timers.length
+  })
+  t.mock.method(globalThis, 'clearTimeout', () => {})
+  const api = createEngine(
+    async (op, data) => calls.push({ op, ...data }),
+    {},
+    { keepAlive: () => true },
+  )
+  try {
+    const p = initial('xiangqi')
+    const first = api.search(p, { mode: 'depth', depth: 36, finishMs: 5000 })
+    const id = calls[0].session
+    for (const text of [
+      'uciok',
+      'readyok',
+      'info depth 13 score cp 44 pv h2e2',
+    ])
+      api.receive({ id, text })
+    const expire = timers.find((x) => x.ms === 5000)
+    assert(expire)
+    expire.fn()
+    assert.equal(calls.at(-1).text, 'stop')
+    assert(calls.at(-1).finish)
+    assert.equal(api.ui.best, '')
+    api.receive({ id, text: 'bestmove h2e2' })
+    assert.equal((await first).move, 'h2e2')
+    const other = api.search(advance(p, 'h2e2'), {
+      mode: 'depth',
+      depth: 25,
+      finishMs: 3000,
+    })
+    const late = timers.find((x) => x.ms === 3000)
+    const count = calls.length
+    expire.fn()
+    assert.equal(calls.length, count)
+    api.cancel(true)
+    late.fn()
+    assert.equal(calls.length, count + 1)
+    assert.equal(calls.at(-1).text, 'stop')
+    assert(!calls.at(-1).finish)
+    api.receive({ id, text: 'bestmove b7e7' })
+    assert.equal(await other, null)
+    assert.equal(api.ui.best, '')
+  } finally {
+    api.close()
+  }
+})
+
 test('自动分析按我方回合与电脑出招需求决定是否跳过对手', () => {
   assert.equal(ownSideFor({ ai: 'off', linkedSide: '', flipped: false }), 'red')
-  assert.equal(ownSideFor({ ai: 'off', linkedSide: '', flipped: true }), 'black')
+  assert.equal(
+    ownSideFor({ ai: 'off', linkedSide: '', flipped: true }),
+    'black',
+  )
   // 连线时原窗口下方固定为我方，不随本地棋盘翻转。
   assert.equal(
     ownSideFor({ ai: 'off', linkedSide: 'black', flipped: false }),
     'black',
   )
-  assert.equal(ownSideFor({ ai: 'black', linkedSide: '', flipped: false }), 'red')
-  assert.equal(ownSideFor({ ai: 'red', linkedSide: '', flipped: true }), 'black')
+  assert.equal(
+    ownSideFor({ ai: 'black', linkedSide: '', flipped: false }),
+    'red',
+  )
+  assert.equal(
+    ownSideFor({ ai: 'red', linkedSide: '', flipped: true }),
+    'black',
+  )
 
   const local = { ai: 'off', linkedSide: '', flipped: false }
   assert.equal(isOpponentTurn({ ...local, turn: 'black' }), true)
@@ -737,9 +819,12 @@ test('本地局面库结果可直接发布给箭头和自动走棋共用的引�
 
 test('固定时间和固定深度只在 bestmove 后发布最终结果', async () => {
   const sent = []
-  const engine = createEngine(async (op, msg) => {
-    sent.push({ op, ...msg })
-  }, { threads: 1, hash: 16 })
+  const engine = createEngine(
+    async (op, msg) => {
+      sent.push({ op, ...msg })
+    },
+    { threads: 1, hash: 16 },
+  )
   try {
     const first = engine.search(normal(), { mode: 'time', ms: 5000, pv: 3 })
     const id = sent.find((x) => x.op === 'start').session
@@ -830,9 +915,12 @@ test('固定时间和固定深度只在 bestmove 后发布最终结果', async (
 
 test('持续分析只在手动停止后发布最后一次完整评估', async () => {
   const sent = []
-  const engine = createEngine(async (op, msg) => {
-    sent.push({ op, ...msg })
-  }, { threads: 1, hash: 16 })
+  const engine = createEngine(
+    async (op, msg) => {
+      sent.push({ op, ...msg })
+    },
+    { threads: 1, hash: 16 },
+  )
   try {
     const first = engine.search(normal(), { mode: 'infinite', pv: 1 })
     const id = sent.find((x) => x.op === 'start').session
@@ -856,7 +944,10 @@ test('持续分析只在手动停止后发布最后一次完整评估', async ()
     )
     engine.receive({ id, text: 'bestmove b2e2' })
     assert.equal(engine.ui.phase, 'ready')
-    assert.deepEqual(engine.ui.pv.map((entry) => entry.pv[0]), ['b2e2'])
+    assert.deepEqual(
+      engine.ui.pv.map((entry) => entry.pv[0]),
+      ['b2e2'],
+    )
 
     const next = engine.search(normal(), { mode: 'infinite', pv: 1 })
     assert.deepEqual(engine.ui.pv, [])
@@ -869,6 +960,36 @@ test('持续分析只在手动停止后发布最后一次完整评估', async ()
     assert.equal(engine.ui.phase, 'ready')
     assert.deepEqual(engine.ui.pv, [])
     assert.equal(engine.ui.best, '')
+  } finally {
+    engine.close()
+  }
+})
+
+test('最终着法与搜索中首选不同时，不能借用其他候选的分数', async () => {
+  let id
+  const engine = createEngine(async (op, data) => {
+    if (op === 'start') id = data.session
+  }, {})
+  const frame = (text) => engine.receive({ id, text })
+  try {
+    const first = engine.search(normal(), { pv: 2 })
+    frame('uciok')
+    frame('readyok')
+    frame('info depth 9 multipv 1 score cp 66 pv h2e2')
+    frame('info depth 9 multipv 2 score cp 42 pv b2e2')
+    frame('bestmove b2e2')
+    assert.equal((await first).main.cp, 42)
+    assert.deepEqual(
+      engine.ui.pv.map((line) => line.rank),
+      [1, 2],
+    )
+    assert.equal(engine.ui.pv[0].pv[0], 'b2e2')
+    const next = engine.search(normal())
+    frame('info depth 2 score cp 60 pv h2e2')
+    frame('bestmove b2e2')
+    assert.equal((await next).main, null)
+    assert.deepEqual(engine.ui.pv, [])
+    assert.equal(engine.ui.best, 'b2e2')
   } finally {
     engine.close()
   }

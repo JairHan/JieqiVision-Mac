@@ -2,12 +2,7 @@ import { reactive } from 'vue'
 import { selectedModel } from './models.js'
 import { toFen, legal, moves, parseMove, validate } from './position.js'
 
-export function labelScore(cp, mate = false) {
-  if (cp == null || !Number.isFinite(cp)) return '待分析'
-  if (!cp) return '均势'
-  if (mate) return (cp > 0 ? '红' : '黑') + '胜 M' + (30000 - Math.abs(cp))
-  return (cp > 0 ? '红优 ' : '黑优 ') + Math.abs(cp)
-}
+export { labelScore } from '../scoreView.js'
 export function parseProgress(text) {
   const progress = {}
   for (const key of ['depth', 'nodes', 'time', 'nps']) {
@@ -43,7 +38,6 @@ export function parseInfo(text, turn) {
     time: number('time'),
     nps: number('nps'),
     bound: /\b(upper|lower)bound\b/.test(text),
-    label: labelScore(cp, mate),
   }
 }
 
@@ -75,11 +69,15 @@ export function createEngine(native, prefs, events = {}) {
     bootFailures = 0
   const clear = () => clearTimeout(timer)
   // 引擎可能长时间不发 info，独立测量从 go 到 bestmove 或手动停止的时间。
-  let startedAt = 0, clock = null
+  let startedAt = 0,
+    clock = null,
+    finishTimer = 0
   function updateTime() {
     ui.elapsedMs = performance.now() - startedAt
   }
   function freezeTime() {
+    clearTimeout(finishTimer)
+    finishTimer = 0
     if (clock === null) return
     clearInterval(clock)
     clock = null
@@ -96,10 +94,14 @@ export function createEngine(native, prefs, events = {}) {
       if (session === stamp) fault(reason)
     }, ms)
   }
-  function send(text) {
+  function send(text, finish = false) {
     const id = session
     log('› ' + text)
-    return native('send', { session: id, text }).catch((e) => {
+    return native('send', {
+      session: id,
+      text,
+      ...(finish ? { finish: true } : {}),
+    }).catch((e) => {
       if (id === session) fault(e.message || '引擎指令未送达')
     })
   }
@@ -126,7 +128,9 @@ export function createEngine(native, prefs, events = {}) {
     events.onDisconnect?.(error)
     if (active && !active.done && !queued) queued = active
     active = null
-    if (++bootFailures > 2 || (queued && ++queued.failures > 1)) {
+    // 自动走棋仍获本次窗口授权时，短时连续故障采用退避重连。手动分析保留有限次重试。
+    const exhausted = ++bootFailures > 2 || (queued && ++queued.failures > 1)
+    if (exhausted && !events.keepAlive?.()) {
       complete(queued)
       queued = null
       ui.phase = 'error'
@@ -134,12 +138,21 @@ export function createEngine(native, prefs, events = {}) {
     }
     ui.phase = 'recovering'
     const g = gen
-    timer = setTimeout(() => {
-      if (g === gen && !closed) {
-        ui.restarts++
-        start(queued?.p.variant || variant)
-      }
-    }, 350 * bootFailures)
+    timer = setTimeout(
+      () => {
+        if (g === gen && !closed) {
+          if (exhausted && !events.keepAlive?.()) {
+            complete(queued)
+            queued = null
+            ui.phase = 'error'
+            return
+          }
+          ui.restarts++
+          start(queued?.p.variant || variant)
+        }
+      },
+      Math.min(6000, 350 * bootFailures),
+    )
   }
   function start(variant) {
     if (closed) return
@@ -154,7 +167,7 @@ export function createEngine(native, prefs, events = {}) {
     ui.phase = 'booting'
     ui.id = ''
     ready = false
-    alarm(30000, '引擎启动超时')
+    alarm(events.keepAlive?.() ? 6500 : 30000, '引擎启动超时')
     native('start', { variant, model: ui.model, session: id })
       .then(() => {
         if (session === id) send('uci')
@@ -172,6 +185,25 @@ export function createEngine(native, prefs, events = {}) {
       'setoption name Hash value ' +
         Math.max(16, Math.min(512, Math.round(Number(prefs.hash) || 64))),
     )
+  }
+  // 展示用户选择的引擎与启动进程分开。恢复棋谱、改棋种或设置时不创建空闲子进程。
+  function standby(variant, force = false) {
+    const model = selectedModel(variant, prefs).id
+    if (closed || (!force && ui.variant === variant && ui.model === model))
+      return
+    cancel(true)
+    retire()
+    ++gen
+    active = null
+    bootFailures = 0
+    Object.assign(ui, {
+      phase: 'off',
+      variant,
+      model,
+      id: '',
+      detail: '',
+      elapsedMs: 0,
+    })
   }
   function wake(variant, force = false) {
     if (closed) return
@@ -214,9 +246,10 @@ export function createEngine(native, prefs, events = {}) {
     if (reset) clearResult()
   }
   function finishNow() {
-    if (active && !stopping) {
+    if (active && !stopping && clock !== null) {
       freezeTime()
-      send('stop')
+      // 要求结束思考并取回本手，与切换局面后抛弃旧搜索结果分开处理。
+      send('stop', true)
       alarm(3500, '引擎结束搜索超时')
     }
   }
@@ -284,6 +317,21 @@ export function createEngine(native, prefs, events = {}) {
     startedAt = performance.now()
     clock = setInterval(updateTime, 100)
     send('go ' + limit + (ui.model === 'eleeye' ? '' : filter))
+    if (Number.isFinite(settings.finishMs) && settings.finishMs > 0) {
+      const at = session
+      finishTimer = setTimeout(
+        () => {
+          if (
+            at === session &&
+            active === job &&
+            !job.done &&
+            events.keepAlive?.()
+          )
+            finishNow()
+        },
+        Math.max(200, Math.min(settings.finishMs, 121000)),
+      )
+    }
     if (ui.goal) alarm(ms + 5000, '引擎未按时应答')
     else alarm(60000, '长时间没有分析输出')
   }
@@ -371,7 +419,15 @@ export function createEngine(native, prefs, events = {}) {
         const m = line.split(/\s+/)[1]?.slice(0, 4)
         if (m && /^[a-i]\d[a-i]\d$/.test(m) && legal(job.p, ...parseMove(m))) {
           bootFailures = 0
-          const results = job.results.filter(Boolean)
+          // 收束搜索时最佳着法可能来自另一条候选线。仅用与最终着法一致的评估，
+          // 防止给最佳着法贴上其他候选的分数，未报告对应评分时仅展示着法。
+          const ranked = job.results.filter(Boolean)
+          const principal = ranked.find((line) => line.pv[0] === m)
+          const results = principal
+            ? [principal, ...ranked.filter((line) => line.pv[0] !== m)].map(
+                (line, index) => ({ ...line, rank: index + 1 }),
+              )
+            : []
           ui.best = m
           ui.pv = results
           complete(job, {
@@ -398,6 +454,7 @@ export function createEngine(native, prefs, events = {}) {
   return {
     ui,
     receive,
+    standby,
     wake,
     search,
     cancel,

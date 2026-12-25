@@ -3,10 +3,13 @@ import { computed, ref, inject, watch, nextTick, onMounted } from 'vue'
 import { notation, team } from './position.js'
 import { grade, stateOf } from './notation.js'
 import { lessons } from './lessons.js'
-import { labelScore } from './engine.js'
 const {
   s,
   prefs,
+  scoreText,
+  scoreTone,
+  mySide,
+  myScore,
   link,
   pos,
   current,
@@ -57,7 +60,7 @@ const graph = computed(() => {
         id: ids[i],
         i,
         x: 10 + (300 * i) / Math.max(1, ids.length - 1),
-        y: 67 - Math.tanh(sc.cp / 630) * 56,
+        y: 67 - Math.tanh(myScore(sc) / 630) * 56,
         score: sc,
       })
   }
@@ -154,9 +157,12 @@ onMounted(scroll)
               <i v-if="r.children.length > 1" class="mdi mdi-source-branch"></i
               ><i v-if="r.comment" class="mdi mdi-comment-outline"></i
             ></span>
-            <span class="smalltext mono" :class="{ red: r.score?.cp > 0 }">{{
-              r.score ? (r.score.cp > 0 ? '+' : '') + r.score.cp : '—'
-            }}</span>
+            <span
+              class="smalltext mono"
+              :class="scoreTone(r.score)"
+              title="我方得分"
+              >{{ r.score ? scoreText(r.score) : '—' }}</span
+            >
             <span class="smalltext" :class="{ danger: r.grade?.loss > 100 }">{{
               r.mark || r.grade?.mark || ''
             }}</span>
@@ -316,19 +322,24 @@ onMounted(scroll)
       </section>
       <div class="group-heading">
         <h3>局势曲线</h3>
-        <span class="muted smalltext">红方视角 · 点选跳转</span>
+        <span class="muted smalltext"
+          >我方（{{ team(mySide) }}）· 点选跳转</span
+        >
       </div>
       <div class="chart">
-        <div class="row red smalltext">
-          红优<span class="spacer"></span
-          ><b>{{
-            current.score
-              ? labelScore(current.score.cp, current.score.mate)
-              : ''
-          }}</b>
+        <div class="row good smalltext">
+          我方占优<span class="spacer"></span
+          ><b>{{ current.score ? scoreText(current.score) : '' }}</b>
         </div>
         <svg viewBox="0 0 320 134" @click="selectGraph">
-          <rect x="0" y="0" width="320" height="67" fill="#d94f390a" />
+          <rect
+            x="0"
+            y="0"
+            width="320"
+            height="67"
+            fill="var(--accent)"
+            opacity=".06"
+          />
           <path
             d="M0 15H320M0 119H320M0 67H320"
             stroke="currentColor"
@@ -349,11 +360,9 @@ onMounted(scroll)
             :cx="pt.x"
             :cy="pt.y"
             :r="pt.id === s.doc.cursor ? 5 : 2.2"
-            :fill="pt.score.cp > 0 ? 'var(--red)' : 'var(--ink)'"
+            :fill="myScore(pt.score) >= 0 ? 'var(--accent)' : 'var(--red)'"
           >
-            <title>
-              第 {{ pt.i }} 步 {{ labelScore(pt.score.cp, pt.score.mate) }}
-            </title>
+            <title>第 {{ pt.i }} 步 {{ scoreText(pt.score) }}</title>
           </circle>
           <path
             :d="
@@ -369,7 +378,7 @@ onMounted(scroll)
           />
         </svg>
         <div class="row smalltext muted">
-          黑优<span class="spacer"></span>{{ graph.length }} /
+          对方占优<span class="spacer"></span>{{ graph.length }} /
           {{ line.length }} 个局面已分析
         </div>
       </div>

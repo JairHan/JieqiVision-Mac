@@ -259,13 +259,23 @@ export class Follower {
       expected = '',
       preferredTurn = '',
       finished = false,
+      restartBoard = '',
       nextSide = '',
       presetSide = '',
     } = {},
   ) {
     const now = time,
       base = this.current,
-      id = v.board + ':' + v.flipped
+      // 只有本轮按钮已点完并在新截图中消失，才允许相同的开局棋盘触发重开。
+      restarting = !!(
+        base &&
+        finished &&
+        !photo &&
+        !expected &&
+        sequence != null &&
+        restartBoard === v.board
+      ),
+      id = v.board + ':' + v.flipped + (restarting ? ':restart' : '')
     const soft = !!(v.uncertain || v.review || v.lifted)
     // 结算前有的客户端会在原地一次性翻开所有暗子，不能把这当作双方连续走棋。
     if (!photo && base && base.p.variant === 'jieqi' && !v.cells.some(hidden)) {
@@ -322,7 +332,12 @@ export class Follower {
       this.bridges = this.bridges.slice(-8)
     }
     if (v.lifted && !photo) return this.miss('选子或翻子中', now)
-    if (base && base.v.board === v.board && base.v.flipped === v.flipped) {
+    if (
+      !restarting &&
+      base &&
+      base.v.board === v.board &&
+      base.v.flipped === v.flipped
+    ) {
       this.problemAt = null
       this.lastRetry = 0
       this.recovery = null
@@ -376,7 +391,12 @@ export class Follower {
       !isStart(base.p)
     // 闯关的下一题可能是任意合法残局。终局后子力/位置整体改变或大量新子同时出现，
     // 必须在独立帧重复出现，才能丢弃上一题的走子约束。单格漏子和纯翻面不算新关。
-    let puzzle = false
+    if (
+      restarting &&
+      (!trusted || candidate.manualReview || this.votes < 2 || elapsed < 230)
+    )
+      return this.hold('正在核对重新开始的棋局', now)
+    let puzzle = restarting
     if (
       base &&
       !openingReset &&

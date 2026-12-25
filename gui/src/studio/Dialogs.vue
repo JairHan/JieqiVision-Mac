@@ -2,6 +2,7 @@
 import { windows } from '../native'
 import ControlStatus from './ControlStatus.vue'
 import EngineChoice from './EngineChoice.vue'
+import { version } from '../../package.json'
 import { selectedModel } from './models.js'
 import { ref, computed, inject, watch } from 'vue'
 import {
@@ -34,6 +35,7 @@ const {
   saveMeta,
   exportGame,
   legacyAutosave,
+  legacy,
   loadFile,
   importText,
   bookAction,
@@ -65,6 +67,7 @@ const namesMap = {
   crop: '框选棋盘',
   capture: '确认被吃暗子',
   pool: '校正暗子池',
+  classic: '切换到经典界面',
 }
 const results = [
   ['*', '未结束'],
@@ -381,6 +384,23 @@ const commands = [
                 <option v-for="d in 40" :key="d" :value="d">{{ d }} 层</option>
               </select>
             </div>
+            <div class="field" v-if="s.form.mode === 'depth'">
+              <span>自动走棋用时上限</span>
+              <select v-model.number="s.form.autoDepthMs">
+                <option
+                  v-for="ms in [
+                    1000, 2000, 3000, 5000, 8000, 10000, 15000, 30000, 0,
+                  ]"
+                  :key="ms"
+                  :value="ms"
+                >
+                  {{ ms ? ms / 1000 + ' 秒' : '只看深度' }}
+                </option>
+              </select>
+            </div>
+            <p class="smalltext muted" v-if="s.form.mode === 'depth'">
+              仅限连线时我方自动走棋。达到用时上限时请求引擎返回当前最佳着法，复核和点击另需时间。
+            </p>
             <div
               class="field"
               v-if="selectedModel(variant, s.form).id !== 'eleeye'"
@@ -455,7 +475,9 @@ const commands = [
           </template>
           <template v-else>
             <p class="note">
-              开启自动走棋前，请先确认棋盘和轮次。<span v-if="!windows">需要自动续盘时，在「连线」里点击「截图选点」。</span>
+              开启自动走棋前，请先确认棋盘和轮次。<span v-if="!windows"
+                >需要自动续盘时，在「连线」里点击「截图选点」。</span
+              >
             </p>
             <label class="field"
               >识别方式<select v-model="s.form.reader">
@@ -860,13 +882,19 @@ const commands = [
             使用本地模型和引擎，识别可能受皮肤、遮挡和缩放影响。仅在允许引擎辅助的场景启用自动操作。普通象棋的
             NNUE 权重未经许可不得商用。比赛长捉等复杂棋例需人工复核。
           </p>
-          <p v-if="windows">在「分析」或「连线」顶部切换下棋 AI。按 Ctrl+Alt+. 紧急停止自动走棋。</p>
+          <p v-if="windows">
+            在「分析」或「连线」顶部切换下棋 AI。按 Ctrl+Alt+.
+            紧急停止自动走棋。
+          </p>
           <p v-else>
             「分析」和「连线」顶部可切换下棋 AI。「连线 →
             截图选点」可记录结算按钮。先试识别并保存，再手动开启自动续盘。紧急停止请按
             ⌃⌥. 。
           </p>
-          <b>揭棋识别 2.1.2 · {{ windows ? 'Windows x64 · Studio' : 'Apple Silicon' }}</b>
+          <b
+            >棋眸 QiMou {{ version }} ·
+            {{ windows ? 'Windows x64' : 'Apple Silicon' }}</b
+          >
         </template>
         <template v-else-if="s.modal === 'prune'">
           <p>移除「{{ current.label }}」及其所有后续变化？此操作无法撤销。</p>
@@ -883,6 +911,15 @@ const commands = [
             >
               删除分支
             </button>
+          </div>
+        </template>
+        <template v-else-if="s.modal === 'classic'">
+          <p>
+            经典界面保留原来的揭棋工具和独立存档。切换会结束当前连线，点击经典界面中的「返回双棋」可切回。
+          </p>
+          <div class="end">
+            <button class="standard" @click="close">取消</button
+            ><button class="standard solid" @click="legacy">切换</button>
           </div>
         </template>
       </div>

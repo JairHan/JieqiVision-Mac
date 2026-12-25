@@ -6,11 +6,12 @@ import MovePreview from './MovePreview.vue'
 import EngineChoice from './EngineChoice.vue'
 import { inject, computed, ref } from 'vue'
 import { team, modeTitle, notation } from './position.js'
-import { labelScore } from './engine.js'
 import Material from './Material.vue'
 const {
   s,
   prefs,
+  scoreText,
+  scoreTone,
   variant,
   link,
   current,
@@ -152,8 +153,8 @@ function toggleAuto() {
               : '—'
         }}</b>
         <span class="spacer"></span
-        ><strong :class="{ red: score?.cp > 0 }">{{
-          score ? labelScore(score.cp, score.mate) : '—'
+        ><strong :class="scoreTone(score)" title="我方得分">{{
+          score ? scoreText(score) : '—'
         }}</strong>
         <button
           class="icon mini"
@@ -184,7 +185,17 @@ function toggleAuto() {
             >{{ c.arming.value ? '正在开启…' : '自动走棋' }}</label
           >
         </div>
-        <p class="smalltext" :class="c.armed.value ? 'good' : 'muted'">
+        <p
+          class="smalltext"
+          role="status"
+          :class="
+            c.waitingForReceipt.value || c.needsPermission.value
+              ? 'danger'
+              : c.armed.value
+                ? 'good'
+                : 'muted'
+          "
+        >
           {{ c.hint.value }}
         </p>
         <MovePreview v-if="!windows" />
@@ -198,7 +209,10 @@ function toggleAuto() {
     </template>
     <section v-if="!u.mode" class="group">
       <ControlStatus v-if="!windows" />
-      <p v-if="windows" class="smalltext muted">选好窗口后可设置自动走棋，Ctrl+Alt+. 紧急停止。Windows 暂不支持自动续盘。</p>
+      <p v-if="windows" class="smalltext muted">
+        选好窗口后可设置自动走棋，Ctrl+Alt+. 紧急停止。Windows
+        暂不支持自动续盘。
+      </p>
       <p v-else class="smalltext muted">
         选好窗口后，可在这里设置自动走棋和截图续盘。关闭界面或切换窗口时，两个开关都会关闭。
       </p>

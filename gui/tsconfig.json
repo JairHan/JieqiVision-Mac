@@ -21,7 +21,6 @@
     },
 
     /* Linting */
-    "allowJs": true,
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
