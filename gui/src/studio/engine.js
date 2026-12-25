@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { selectedModel } from './models.js'
 import { toFen, legal, moves, parseMove, validate } from './position.js'
+import { MAX_DEPTH, normalizeEngineSettings } from './hardware.js'
 
 export { labelScore } from '../scoreView.js'
 export function parseProgress(text) {
@@ -177,10 +178,8 @@ export function createEngine(native, prefs, events = {}) {
       })
   }
   function configure() {
-    send(
-      'setoption name Threads value ' +
-        Math.max(1, Math.min(8, Math.round(Number(prefs.threads) || 2))),
-    )
+    const { threads } = normalizeEngineSettings(prefs, prefs)
+    send('setoption name Threads value ' + threads)
     send(
       'setoption name Hash value ' +
         Math.max(16, Math.min(512, Math.round(Number(prefs.hash) || 64))),
@@ -256,7 +255,12 @@ export function createEngine(native, prefs, events = {}) {
   // 本地局面库命中时直接发布一个完整结果，不发送 position / go。
   // 自动走棋、箭头和候选仍读取同一组 ui 字段，因此无需改动它们的联动。
   function present(p, result) {
-    if (closed || !result?.move || !Array.isArray(result.pv) || !result.pv.length)
+    if (
+      closed ||
+      !result?.move ||
+      !Array.isArray(result.pv) ||
+      !result.pv.length
+    )
       return
     cancel(true)
     ui.phase = 'ready'
@@ -286,7 +290,10 @@ export function createEngine(native, prefs, events = {}) {
     const multi = selectedModel(p.variant, prefs).multi
     const n = Math.min(5, Math.max(1, Math.floor(+settings.pv || 1)))
     const ms = Math.max(100, Math.min(120000, Math.floor(+settings.ms || 900)))
-    const depth = Math.max(1, Math.min(48, Math.floor(+settings.depth || 16)))
+    const depth = Math.max(
+      1,
+      Math.min(MAX_DEPTH, Math.floor(+settings.depth || 16)),
+    )
     const limit =
       settings.mode === 'infinite'
         ? 'infinite'

@@ -1,17 +1,25 @@
 /* 两个平台都使用工作台自己的表单样式，Windows 无需加载经典界面。 */
-body, .studio *, .studio *::before, .studio *::after {
+body,
+.studio *,
+.studio *::before,
+.studio *::after {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
-.studio button, .studio input, .studio select, .studio textarea {
+.studio button,
+.studio input,
+.studio select,
+.studio textarea {
   border: 0;
   background: transparent;
 }
-.studio button, .studio select {
+.studio button,
+.studio select {
   appearance: none;
 }
-.studio img, .studio svg {
+.studio img,
+.studio svg {
   -webkit-user-select: none;
 }
 /* 工作台用同一套颜色变量，棋盘材质与系统明暗外观独立。 */
@@ -968,6 +976,48 @@ body:has(.studio) {
 .studio .field input[type='text'] {
   width: min(68%, 325px);
 }
+.studio .number-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 160px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--faint);
+}
+.studio .number-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.studio .number-field input[type='number'] {
+  appearance: textfield;
+  -webkit-appearance: textfield;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+.studio .number-field input::-webkit-inner-spin-button,
+.studio .number-field input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.studio .number-range {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .studio .introduction {
   display: grid;
   gap: 13px;
@@ -1579,12 +1629,26 @@ body:has(.studio) {
 }
 
 .studio .win-targets {
-  position: fixed; inset: 0; z-index: 2400; background: #0006;
-  display: grid; place-items: center;
+  position: fixed;
+  inset: 0;
+  z-index: 2400;
+  background: #0006;
+  display: grid;
+  place-items: center;
 }
 .studio .win-targets section {
-  background: var(--surface); padding: 20px; border-radius: 14px;
-  width: min(520px, 95vw); max-height: 80vh; overflow: auto;
-  display: grid; gap: 10px;
+  background: var(--surface);
+  padding: 20px;
+  border-radius: 14px;
+  width: min(520px, 95vw);
+  max-height: 80vh;
+  overflow: auto;
+  display: grid;
+  gap: 10px;
 }
-.studio .win-targets button.standard { text-align: left; overflow-wrap: anywhere; height: auto; padding: 10px; }
+.studio .win-targets button.standard {
+  text-align: left;
+  overflow-wrap: anywhere;
+  height: auto;
+  padding: 10px;
+}

@@ -47,6 +47,12 @@ import {
   recordMoves,
   changeCapture,
 } from '../src/studio/notation.js'
+import {
+  logicalThreads,
+  normalizeEngineSettings,
+  MAX_DEPTH,
+  MAX_THREADS,
+} from '../src/studio/hardware.js'
 
 const normal = () => initial('xiangqi')
 const view = (p, extra = {}) => ({
@@ -149,7 +155,15 @@ test('确认被吃暗子身份后同步更新暗池、吃子记录和后续局�
   const doc = documentFor(p)
   recordMoves(
     doc,
-    [{ uci: move, reveal: 'N', capture: '', taken: p.cells[to], after: unknown }],
+    [
+      {
+        uci: move,
+        reveal: 'N',
+        capture: '',
+        taken: p.cells[to],
+        after: unknown,
+      },
+    ],
     'manual',
   )
   const next = moves(unknown).find(
@@ -357,6 +371,39 @@ test('引擎查询被新查询取代，停算回执与过期进程不能写回',
   } finally {
     engine.close()
   }
+})
+test('手动深度和线程按逻辑处理器数量归一化', () => {
+  assert.equal(logicalThreads(20), 20)
+  assert.equal(logicalThreads(14), 14)
+  assert.equal(logicalThreads(96), MAX_THREADS)
+  assert.equal(logicalThreads(null), 8)
+  assert.equal(logicalThreads('bad'), 8)
+  assert.equal(logicalThreads(4.9), 4)
+
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 37, threads: 20 }, undefined, 20),
+    { depth: 37, threads: 20 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 999, threads: 999 }, undefined, 20),
+    { depth: MAX_DEPTH, threads: 20 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 0, threads: -2 }, undefined, 20),
+    { depth: 1, threads: 1 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings(
+      { depth: '', threads: '' },
+      { depth: 25, threads: 7 },
+      20,
+    ),
+    { depth: 25, threads: 7 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 18.6, threads: '12' }, undefined, 20),
+    { depth: 19, threads: 12 },
+  )
 })
 test('两种棋规下随机快走的落点、轮次和还原路径一致', () => {
   let seed = 918
@@ -741,10 +788,7 @@ test('本地局面库只复用同引擎、同搜索限制的完全相同局面',
     usableAnalysis(entry, { key, model: 'pika-next', p, pv: 3 }),
     null,
   )
-  assert.equal(
-    usableAnalysis(entry, { key, model: 'fairy', p, pv: 1 }),
-    null,
-  )
+  assert.equal(usableAnalysis(entry, { key, model: 'fairy', p, pv: 1 }), null)
   assert.equal(
     usableAnalysis(entry, {
       key: analysisKey(p, 'pika-next', { mode: 'time', ms: 5000 }),
@@ -754,19 +798,13 @@ test('本地局面库只复用同引擎、同搜索限制的完全相同局面',
     }),
     null,
   )
-  assert.notEqual(
-    analysisKey(p, 'pika-next', { mode: 'time', ms: 5000 }),
-    key,
-  )
+  assert.notEqual(analysisKey(p, 'pika-next', { mode: 'time', ms: 5000 }), key)
   assert.notEqual(
     analysisKey(p, 'pika-next', { mode: 'depth', depth: 18 }),
     key,
   )
   assert.notEqual(analysisKey(p, 'pika', options), key)
-  assert.notEqual(
-    analysisKey(advance(p, 'h2e2'), 'pika-next', options),
-    key,
-  )
+  assert.notEqual(analysisKey(advance(p, 'h2e2'), 'pika-next', options), key)
   assert.notEqual(
     analysisKey(p, 'pika-next', {
       ...options,

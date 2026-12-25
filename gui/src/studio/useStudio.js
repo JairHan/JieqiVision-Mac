@@ -73,6 +73,7 @@ import {
 } from './analysisLibrary.js'
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
+import { normalizeEngineSettings } from './hardware.js'
 import { readXQF, convertXQFToJieqiNotation } from '../utils/xqf'
 
 export function useStudio() {
@@ -112,6 +113,7 @@ export function useStudio() {
     ...loadValue('prefs', {}),
   })
   if (!['jieqi', 'xiangqi'].includes(prefs.variant)) prefs.variant = 'jieqi'
+  Object.assign(prefs, normalizeEngineSettings(prefs, prefs))
   const s = reactive({
     compact: false,
     solved: loadValue('solved', {}),
@@ -397,7 +399,12 @@ export function useStudio() {
       notify('无法清空本地局面库', true)
     }
   }
-  async function runSearch(force = false, extra = {}, manual = false, recompute = false) {
+  async function runSearch(
+    force = false,
+    extra = {},
+    manual = false,
+    recompute = false,
+  ) {
     if (!shouldAuto()) return
     if (!link.ui.mode) {
       if (force || playerAI()) localReady = true
@@ -735,11 +742,7 @@ export function useStudio() {
         : ''
     const askReveal = dark && prefs.reveal === 'free'
     const askCapture = eatDark && !rememberedCapture
-    if (
-      !s.pending &&
-      source === 'manual' &&
-      (askReveal || askCapture)
-    ) {
+    if (!s.pending && source === 'manual' && (askReveal || askCapture)) {
       s.pending = {
         uci,
         source,
@@ -1223,6 +1226,9 @@ export function useStudio() {
     s.modal = name
   }
   function applySettings() {
+    const limits = normalizeEngineSettings(s.form, prefs)
+    s.form.depth = limits.depth
+    s.form.threads = limits.threads
     const restart =
       prefs.threads !== s.form.threads ||
       prefs.hash !== s.form.hash ||

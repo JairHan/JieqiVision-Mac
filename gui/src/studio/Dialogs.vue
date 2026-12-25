@@ -4,6 +4,7 @@ import ControlStatus from './ControlStatus.vue'
 import EngineChoice from './EngineChoice.vue'
 import { version } from '../../package.json'
 import { selectedModel } from './models.js'
+import { logicalThreads, MAX_DEPTH } from './hardware.js'
 import { ref, computed, inject, watch } from 'vue'
 import {
   notation,
@@ -46,6 +47,7 @@ const {
   refresh,
 } = inject('studio')
 const u = link.ui
+const maxThreads = logicalThreads()
 const file = ref(),
   bookFile = ref(),
   region = ref(null),
@@ -380,9 +382,17 @@ const commands = [
             </div>
             <div class="field" v-else>
               <span>深度</span
-              ><select v-model.number="s.form.depth">
-                <option v-for="d in 40" :key="d" :value="d">{{ d }} 层</option>
-              </select>
+              ><span class="number-field"
+                ><input
+                  type="number"
+                  v-model.number="s.form.depth"
+                  min="1"
+                  :max="MAX_DEPTH"
+                  step="1"
+                  inputmode="numeric"
+                  aria-label="搜索深度"
+                /><span class="number-range">1-{{ MAX_DEPTH }}</span></span
+              >
             </div>
             <div class="field" v-if="s.form.mode === 'depth'">
               <span>自动走棋用时上限</span>
@@ -406,9 +416,17 @@ const commands = [
               v-if="selectedModel(variant, s.form).id !== 'eleeye'"
             >
               <span>线程</span
-              ><select v-model.number="s.form.threads">
-                <option v-for="i in 8" :key="i" :value="i">{{ i }} 线程</option>
-              </select>
+              ><span class="number-field"
+                ><input
+                  type="number"
+                  v-model.number="s.form.threads"
+                  min="1"
+                  :max="maxThreads"
+                  step="1"
+                  inputmode="numeric"
+                  aria-label="线程数"
+                /><span class="number-range">1-{{ maxThreads }}</span></span
+              >
             </div>
             <div class="field">
               <span>置换表</span
@@ -552,9 +570,7 @@ const commands = [
         <template v-else-if="s.modal === 'capture'">
           <template v-if="s.captureReview">
             <h3>{{ s.captureReview.label }}</h3>
-            <p>
-              你吃掉了对方的一枚暗子。请选择它在游戏中翻出的真实棋子：
-            </p>
+            <p>你吃掉了对方的一枚暗子。请选择它在游戏中翻出的真实棋子：</p>
             <div class="actions choice">
               <button
                 :class="{ pale: s.captureReview.piece === '' }"

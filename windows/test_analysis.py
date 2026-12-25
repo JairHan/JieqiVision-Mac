@@ -64,10 +64,12 @@ def check(host):
         w.run_js("document.querySelector('button[title^=参数与外观]').click()")
         wait(lambda: w.evaluate_js("!!document.querySelector('.dialog select')"))
         for label, option in (("搜索上限", mode), ("深度" if mode == "depth" else "每步用时", value)):
+            selector = "input[type=number]" if mode == "depth" and label == "深度" else "select"
             w.run_js(f"""(() => {{
                 const field = [...document.querySelectorAll('.dialog .field')].find(el => el.innerText.trim().startsWith('{label}'))
-                const input = field.querySelector('select')
+                const input = field.querySelector('{selector}')
                 input.value = '{option}'
+                input.dispatchEvent(new Event('input', {{bubbles:true}}))
                 input.dispatchEvent(new Event('change', {{bubbles:true}}))
             }})()""")
             time.sleep(.2)
