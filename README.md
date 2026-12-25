@@ -125,7 +125,7 @@ Windows 版由 WebView2 承载 Studio 双棋界面，用 Win32 采集单个窗�
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Package
 ```
 
-也可用 `build-windows.cmd -Package` 构建。日志和最近一次构建结果位于 `vendor/logs`。
+也可用 `build-windows.cmd -Package` 构建。大文件下载会显示进度条并支持断点续传；中断后重新运行同一命令即可续传。若原始下载源无法访问或传输过慢，脚本会对 GitHub Raw / GitHub Release / Hugging Face 资源回退到公共镜像，下载内容仍必须通过固定 SHA-256 校验。网络访问 GitHub 很慢时，可在同一终端先执行 `$env:JIEQI_PREFER_MIRRORS='1'`，然后运行构建脚本优先使用镜像；成功校验后缓存的文件会被后续构建直接复用。日志和最近一次构建结果位于 `vendor/logs`。
 
 | 参数 | 用途 |
 | --- | --- |

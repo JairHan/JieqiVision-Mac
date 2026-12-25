@@ -122,6 +122,31 @@ function Test-Sha256 {
     return ($actual -ieq $Expected)
 }
 
+function Get-AssetDownloadUrls {
+    param([Parameter(Mandatory = $true)][string]$Url)
+    $urls = @($Url)
+    # Some networks block or throttle raw.githubusercontent.com, huggingface.co
+    # and GitHub releases. These public mirrors are tried after the pinned
+    # origin by default (or first with JIEQI_PREFER_MIRRORS=1); every result
+    # still has to match the SHA-256 pin before it is accepted.
+    if ($Url -match '^https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$') {
+        $urls += ('https://gh-proxy.org/{0}' -f $Url)
+        $urls += ('https://gh-proxy.com/{0}' -f $Url)
+        $urls += ('https://ghproxy.net/{0}' -f $Url)
+        $urls += ('https://cdn.jsdelivr.net/gh/{0}/{1}@{2}/{3}' -f $Matches[1], $Matches[2], $Matches[3], $Matches[4])
+    } elseif ($Url -match '^https?://huggingface\.co/(.+)$') {
+        $urls += ('https://hf-mirror.com/{0}' -f $Matches[1])
+    } elseif ($Url -match '^https://github\.com/[^/]+/[^/]+/releases/download/') {
+        $urls += ('https://gh-proxy.org/{0}' -f $Url)
+        $urls += ('https://gh-proxy.com/{0}' -f $Url)
+        $urls += ('https://ghproxy.net/{0}' -f $Url)
+    }
+    if ($urls.Count -gt 1 -and $env:JIEQI_PREFER_MIRRORS -eq '1') {
+        $urls = @($urls[1..($urls.Count - 1)] + $urls[0])
+    }
+    return $urls
+}
+
 function Get-VerifiedAsset {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -143,15 +168,46 @@ function Get-VerifiedAsset {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
     $part = "$full.part"
-    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
-    try {
-        Invoke-Native -FilePath $script:CurlExe -ArgumentList @(
-            '-fL', '--silent', '--show-error', '--retry', '3', '--retry-delay', '2',
-            '--connect-timeout', '20', '--max-time', '1800', '-o', $part, $Url
-        ) -Activity ("Download {0}" -f $Path) -Hint ("URL: {0}" -f $Url)
-    } catch {
-        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
-        throw
+    $urls = @(Get-AssetDownloadUrls -Url $Url)
+    $curlCode = -1
+    for ($i = 0; $i -lt $urls.Count; $i++) {
+        $currentUrl = $urls[$i]
+        $hasFallback = $i -lt ($urls.Count - 1)
+        $resume = (Test-Path -LiteralPath $part -PathType Leaf) -and ((Get-Item -LiteralPath $part).Length -gt 0)
+        $baseArgs = @(
+            '-fL', '--progress-bar', '--retry', '5', '--retry-delay', '2',
+            '--connect-timeout', '20', '--max-time', '1800',
+            '--speed-limit', '1024', '--speed-time', '30'
+        )
+        if ($hasFallback) {
+            # Fail over quickly when the original host is unreachable; the
+            # fallback attempt still gets the full retry budget below.
+            $baseArgs[3] = '1'
+            $baseArgs[7] = '8'
+        }
+        if ($resume) {
+            Write-Host ("Resuming {0} from {1:N1} MiB; interrupted downloads can be resumed by rerunning the build." -f $Path, ((Get-Item -LiteralPath $part).Length / 1MB))
+            $attemptArgs = [string[]]($baseArgs + @('-C', '-'))
+        } else {
+            Write-Host ("Downloading {0}; this can take several minutes on a slow connection." -f $Path)
+            $attemptArgs = [string[]]$baseArgs
+        }
+        Write-Host ("Source: {0}" -f $currentUrl)
+        & $script:CurlExe @attemptArgs -o $part $currentUrl
+        $curlCode = $LASTEXITCODE
+        if ($curlCode -ne 0 -and $resume) {
+            Write-Warning ("Could not resume {0} (curl exit code {1}); restarting this download from zero." -f $Path, $curlCode)
+            if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+            & $script:CurlExe @baseArgs -o $part $currentUrl
+            $curlCode = $LASTEXITCODE
+        }
+        if ($curlCode -eq 0) { break }
+        if ($hasFallback) {
+            Write-Warning ("Download source failed (curl exit code {0}); trying a checksum-verified fallback mirror." -f $curlCode)
+        }
+    }
+    if ($curlCode -ne 0) {
+        throw ("Download failed with exit code {0}. Tried: {1}. Partial data is kept; rerun the build to resume." -f $curlCode, ($urls -join ', '))
     }
     if (!(Test-Sha256 -Path $part -Expected $Sha256)) {
         $actual = if (Test-Path -LiteralPath $part) {
@@ -388,6 +444,24 @@ function Write-BuildResult {
     Set-Content -LiteralPath (Join-Path $LogDir 'last-build.txt') -Value $lines -Encoding UTF8
 }
 
+$buildLock = $null
+if (!(Test-Path -LiteralPath $Vendor)) {
+    New-Item -ItemType Directory -Path $Vendor -Force | Out-Null
+}
+try {
+    # Keep the lock file in place; the exclusive file handle, not its
+    # existence, prevents two builds from corrupting the same .part file.
+    $buildLock = [System.IO.File]::Open(
+        (Join-Path $Vendor 'build.lock'),
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+    )
+} catch {
+    Write-Host 'Another build is already running. Wait for it to finish, then retry.' -ForegroundColor Red
+    exit 1
+}
+
 $exitCode = 0
 $failureMessage = $null
 try {
@@ -619,6 +693,10 @@ try {
     if ($script:LogPath) { Write-Host ("Build log: {0}" -f $script:LogPath) }
     Write-Host ("Last result: {0}" -f (Join-Path $LogDir 'last-build.txt'))
 } finally {
+    if ($null -ne $buildLock) {
+        $buildLock.Dispose()
+        $buildLock = $null
+    }
     if ($script:TranscriptStarted) {
         try { Stop-Transcript | Out-Null } catch { }
     }
