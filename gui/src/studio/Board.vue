@@ -23,6 +23,7 @@ const {
   current,
   link,
   e,
+  skippedOpponent,
   handleSquare,
   move,
   pushArrow,
@@ -98,6 +99,7 @@ const arrows = computed(() => {
   if (
     prefs.arrows &&
     !prefs.blind &&
+    !skippedOpponent.value &&
     s.selected < 0 &&
     !s.review &&
     (!link.ui.mode ||

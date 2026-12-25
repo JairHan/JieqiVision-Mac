@@ -24,6 +24,11 @@ import {
   labelScore,
   parseProgress,
 } from '../src/studio/engine.js'
+import {
+  isOpponentTurn,
+  ownSideFor,
+  shouldSkipOpponentSearch,
+} from '../src/studio/analysisPolicy.js'
 import { lessons } from '../src/studio/lessons.js'
 import {
   readText,
@@ -522,6 +527,87 @@ test('自动走棋限时只收束当前搜索，仍须等合法 bestmove，取�
   } finally {
     api.close()
   }
+})
+
+test('自动分析按我方回合与电脑出招需求决定是否跳过对手', () => {
+  assert.equal(ownSideFor({ ai: 'off', linkedSide: '', flipped: false }), 'red')
+  assert.equal(
+    ownSideFor({ ai: 'off', linkedSide: '', flipped: true }),
+    'black',
+  )
+  // 连线时原窗口下方固定为我方，不随本地棋盘翻转。
+  assert.equal(
+    ownSideFor({ ai: 'off', linkedSide: 'black', flipped: false }),
+    'black',
+  )
+  assert.equal(
+    ownSideFor({ ai: 'black', linkedSide: '', flipped: false }),
+    'red',
+  )
+  assert.equal(
+    ownSideFor({ ai: 'red', linkedSide: '', flipped: true }),
+    'black',
+  )
+
+  const local = { ai: 'off', linkedSide: '', flipped: false }
+  assert.equal(isOpponentTurn({ ...local, turn: 'black' }), true)
+  assert.equal(isOpponentTurn({ ...local, turn: 'red' }), false)
+  assert.equal(
+    shouldSkipOpponentSearch({
+      ...local,
+      turn: 'black',
+      analyzeOpponent: false,
+    }),
+    true,
+  )
+  assert.equal(
+    shouldSkipOpponentSearch({
+      ...local,
+      turn: 'black',
+      analyzeOpponent: true,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldSkipOpponentSearch({
+      ...local,
+      turn: 'black',
+      analyzeOpponent: false,
+      manual: true,
+    }),
+    false,
+  )
+
+  // 人机对弈的电脑回合必须搜索才能出招，不能被该开关跳过。
+  assert.equal(
+    shouldSkipOpponentSearch({
+      ai: 'black',
+      linkedSide: '',
+      flipped: false,
+      turn: 'black',
+      analyzeOpponent: false,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldSkipOpponentSearch({
+      ai: 'both',
+      linkedSide: '',
+      flipped: false,
+      turn: 'red',
+      analyzeOpponent: false,
+    }),
+    false,
+  )
+  assert.equal(
+    isOpponentTurn({
+      ai: 'off',
+      linkedSide: 'black',
+      flipped: false,
+      turn: 'red',
+    }),
+    true,
+  )
 })
 
 test('固定时间和固定深度只在 bestmove 后发布最终结果', async () => {

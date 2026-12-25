@@ -55,6 +55,11 @@ import {
 } from './library.js'
 import { modelKey, selectedModel, models } from './models.js'
 import { createEngine } from './engine.js'
+import {
+  isOpponentTurn,
+  ownSideFor,
+  shouldSkipOpponentSearch,
+} from './analysisPolicy.js'
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
 import { readXQF, convertXQFToJieqiNotation } from '../utils/xqf'
@@ -80,6 +85,7 @@ export function useStudio() {
       autoDepthMs: 5000,
       pv: 3,
       auto: true,
+      analyzeOpponent: false,
       reviewMs: 450,
       reveal: 'random',
       hz: 12,
@@ -138,7 +144,7 @@ export function useStudio() {
     if (!options.length) return notify('此子没有合法着法')
     s.selected = -1
     stopSearch()
-    runSearch(true, { only: options })
+    runSearch(true, { only: options }, true)
   }
   const targets = computed(() =>
     s.selected < 0 ? [] : destinations(pos.value, s.selected),
@@ -186,6 +192,7 @@ export function useStudio() {
     notify('已切换至 ' + model.value.name)
   }
   const evalOf = computed(() => {
+    if (skippedOpponent.value) return null
     if (e.fen === current.value.fen) {
       if (e.pv[0]) return { ...e.pv[0], move: e.best || e.pv[0].pv[0] }
       // 新一轮搜索只展示最终结果。不要回退到上一次保存的评分，否则评分
@@ -333,7 +340,7 @@ export function useStudio() {
       !result.value
     )
   }
-  function runSearch(force = false, extra = {}) {
+  function runSearch(force = false, extra = {}, manual = false) {
     if (!shouldAuto()) return
     if (!link.ui.mode) {
       if (force || playerAI()) localReady = true
@@ -341,8 +348,16 @@ export function useStudio() {
     }
     // 新局等待走棋模块重新绑定时，由绑定成功后的分析请求启动搜索，避免抢先对上一局发 go。
     if (link.control.held.value && !link.ui.estimated && !force) return
-    if (!force && !prefs.auto && !playerAI()) {
-      // 手动分析的用户仍可以在首次确认棋盘后开启自动走棋，只完成协议握手。
+    // 对方回合可只维持引擎握手，让窗口走棋授权立即可用。手动分析不受这个开关限制。
+    if (
+      (!force && !prefs.auto && !playerAI()) ||
+      shouldSkipOpponentSearch({
+        ...perspective.value,
+        turn: pos.value.turn,
+        analyzeOpponent: prefs.analyzeOpponent,
+        manual,
+      })
+    ) {
       if (link.ui.mode === 'live' && e.phase === 'off')
         engine.wake(variant.value)
       return
@@ -455,7 +470,7 @@ export function useStudio() {
       notify('请选择轮到哪方走棋')
       return
     }
-    runSearch(true)
+    runSearch(true, {}, true)
   }
   function startAi(color) {
     if (link.ui.mode || s.editing || s.pending || s.training) return
@@ -1244,22 +1259,28 @@ export function useStudio() {
     persist,
     runSearch,
   })
-  // 原窗口的下方是连线时的我方，本地翻转不影响得分。人机模式采用玩家阵营，打谱取下方。
-  const mySide = computed(
-    () =>
-      link.control.side.value ||
-      (s.ai === 'red'
-        ? 'black'
-        : s.ai === 'black'
-          ? 'red'
-          : s.flipped
-            ? 'black'
-            : 'red'),
-  )
+  // 评分、自动分析和走棋使用同一阵营。本地翻转不会改变原窗口中的我方。
+  const perspective = computed(() => ({
+    ai: s.ai,
+    linkedSide: link.control.side.value,
+    flipped: s.flipped,
+  }))
+  const mySide = computed(() => ownSideFor(perspective.value))
   const myScore = (score) => scoreFor(score?.cp, mySide.value)
   const scoreText = (score) => labelScore(score?.cp, score?.mate, mySide.value)
   const scoreTone = (score) =>
     myScore(score) > 0 ? 'good' : myScore(score) < 0 ? 'danger' : ''
+  const opponentTurn = computed(() =>
+    isOpponentTurn({ ...perspective.value, turn: pos.value.turn }),
+  )
+  const skippedOpponent = computed(
+    () =>
+      opponentTurn.value &&
+      !prefs.analyzeOpponent &&
+      prefs.auto &&
+      !e.pv.length &&
+      !e.best,
+  )
   function hotkey(e) {
     if (
       windows &&
@@ -1423,6 +1444,8 @@ export function useStudio() {
     myScore,
     scoreText,
     scoreTone,
+    opponentTurn,
+    skippedOpponent,
     report,
     notify,
     safe,
