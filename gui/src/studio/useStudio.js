@@ -174,13 +174,17 @@ export function useStudio() {
     refresh(true)
     notify('已切换至 ' + model.value.name)
   }
-  const evalOf = computed(() =>
-    e.fen === current.value.fen && e.pv[0]
-      ? { ...e.pv[0], move: e.best || e.pv[0].pv[0] }
-      : current.value.score?.model === e.model
-        ? current.value.score
-        : null,
-  )
+  const evalOf = computed(() => {
+    if (e.fen === current.value.fen) {
+      if (e.pv[0]) return { ...e.pv[0], move: e.best || e.pv[0].pv[0] }
+      // 新一轮搜索只展示最终结果。不要回退到上一次保存的评分，否则评分
+      // 与候选会短暂来自不同轮次。
+      if (e.phase === 'thinking' || e.phase === 'stopping') return null
+    }
+    return current.value.score?.model === e.model
+      ? current.value.score
+      : null
+  })
   const result = computed(() => {
     if (s.doc.result !== '*' && !current.value.children.length)
       return s.doc.result === '1-0'
@@ -268,10 +272,10 @@ export function useStudio() {
       pv: entry.pv.slice(0, 20),
     }
   }
-  function stopSearch(reset = true) {
+  function stopSearch(reset = true, keepResult = false) {
     clearTimeout(aiTimer)
     ++job
-    engine.cancel(reset)
+    engine.cancel(reset, keepResult)
     s.analysisMode = ''
   }
   function stopReview() {
@@ -363,27 +367,23 @@ export function useStudio() {
     }
     if (player && settings.mode === 'time')
       settings.ms = Math.max(220, settings.ms)
-    engine
-      .search(p, settings, (entry) => {
-        if (ok() && !extra.only) saveScore(node, entry)
-      })
-      .then((answer) => {
-        if (!ok()) return
-        s.analysisMode = extra.only ? '指定棋子' : ''
-        if (!answer) {
-          if (player) {
-            s.ai = 'off'
-            notify(e.detail || '电脑停止思考，已切换回手动走棋', true)
-          }
-          return
+    engine.search(p, settings).then((answer) => {
+      if (!ok()) return
+      s.analysisMode = extra.only ? '指定棋子' : ''
+      if (!answer) {
+        if (player) {
+          s.ai = 'off'
+          notify(e.detail || '电脑停止思考，已切换回手动走棋', true)
         }
-        if (!extra.only) saveScore(node, answer.main, answer.move)
-        if (player && playerAI() && shouldAuto()) {
-          aiTimer = setTimeout(() => {
-            if (ok() && playerAI() && shouldAuto()) move(answer.move, 'engine')
-          }, 135)
-        }
-      })
+        return
+      }
+      if (!extra.only) saveScore(node, answer.main, answer.move)
+      if (player && playerAI() && shouldAuto()) {
+        aiTimer = setTimeout(() => {
+          if (ok() && playerAI() && shouldAuto()) move(answer.move, 'engine')
+        }, 135)
+      }
+    })
   }
   function refresh(force = false) {
     stopSearch()
@@ -396,7 +396,8 @@ export function useStudio() {
     if (s.editing || s.training || s.pending) return
     if (link.control.armed.value) link.control.off('已停止分析')
     if (e.phase === 'thinking' || e.phase === 'stopping') {
-      stopSearch(false)
+      // 手动停止时保留停止瞬间已算出的最好结果；取消或换局面不会走这里。
+      stopSearch(false, true)
       s.ai = 'off'
       return
     }

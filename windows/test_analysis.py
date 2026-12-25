@@ -79,6 +79,58 @@ def check(host):
         wait(lambda: w.evaluate_js("document.body.innerText.includes('图片已识别')"))
         choose("depth", 30, "go depth 30")
         choose("time", 1500, "go movetime 1500")
+        # A fixed-time search must not expose intermediate PVs as arrows or
+        # candidate rows. Real engines emit many complete info lines during
+        # these seconds, but the board only publishes the final bestmove result.
+        raw_infos = []
+        emit = host.engine.emit
+
+        def capture_emit(name, data):
+            text = data.get("text", "") if isinstance(data, dict) else ""
+            if name == "onStudioEngine" and text.startswith("info ") and " pv " in text:
+                raw_infos.append(text)
+            return emit(name, data)
+
+        host.engine.emit = capture_emit
+
+        def arrow_state():
+            return json.loads(w.evaluate_js("""(() => {
+              const timer = document.querySelector('.thinking-time')
+              return JSON.stringify({
+                arrows: document.querySelectorAll('.study-board path[marker-end]').length,
+                rows: document.querySelectorAll('.variations .variation').length,
+                running: timer ? timer.classList.contains('running') : null,
+                metrics: [...document.querySelectorAll('.metrics b')].map(el => el.innerText.trim())
+              })
+            })()"""))
+
+        raw_infos.clear()
+        choose("time", 5000, "go movetime 5000")
+        w.run_js("""[...document.querySelectorAll('.tabs button')].find(el => el.innerText.trim() === '分析').click()""")
+        wait(lambda: w.evaluate_js("!!document.querySelector('.thinking-time')"))
+        wait(lambda: all(value != "—" for value in arrow_state()["metrics"][:2]))
+        first_metrics = arrow_state()["metrics"]
+        progressing = []
+        samples = 0
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            state = arrow_state()
+            assert state["running"], state
+            assert state["arrows"] == 0 and state["rows"] == 0, state
+            assert state["metrics"][0] != "—" and state["metrics"][1] != "—", state
+            progressing.append(state["metrics"])
+            samples += 1
+            time.sleep(.1)
+        assert samples >= 25 and len(raw_infos) > 1, (samples, len(raw_infos))
+        assert any(entry[:2] != first_metrics[:2] for entry in progressing), progressing
+        wait(lambda: bool(host.moves.best))
+        wait(lambda: not arrow_state()["running"])
+        final = arrow_state()
+        assert final["arrows"] >= 1 and final["rows"] >= 1, final
+        time.sleep(.4)
+        assert arrow_state() == final
+        print("Final-only arrows:", samples, "thinking samples,", len(raw_infos), "raw PVs, final", final, flush=True)
+        print("Live metrics:", first_metrics[:2], "->", progressing[-1][:2], flush=True)
         check.passed = True
     finally:
         w.destroy()

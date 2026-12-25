@@ -8,6 +8,14 @@ export function labelScore(cp, mate = false) {
   if (mate) return (cp > 0 ? '红' : '黑') + '胜 M' + (30000 - Math.abs(cp))
   return (cp > 0 ? '红优 ' : '黑优 ') + Math.abs(cp)
 }
+export function parseProgress(text) {
+  const progress = {}
+  for (const key of ['depth', 'nodes', 'time', 'nps']) {
+    const found = text.match(new RegExp('\\b' + key + ' (\\d+)'))
+    if (found) progress[key] = Number(found[1])
+  }
+  return progress
+}
 export function parseInfo(text, turn) {
   const score = text.match(/\bscore (cp|mate) (-?\d+)/)
   if (!score) return null
@@ -54,6 +62,7 @@ export function createEngine(native, prefs, events = {}) {
     restarts: 0,
     elapsedMs: 0,
     goal: 0,
+    progress: { depth: 0, nodes: 0, time: 0, nps: 0 },
   })
   let session = '',
     gen = 0,
@@ -184,20 +193,24 @@ export function createEngine(native, prefs, events = {}) {
     ui.best = ''
     ui.fen = ''
     ui.goal = 0
+    Object.assign(ui.progress, { depth: 0, nodes: 0, time: 0, nps: 0 })
   }
-  function interrupt() {
+  function interrupt(keepResult = false) {
     if (!active || stopping) return
     freezeTime()
+    // 只有用户主动停止分析时才把搜索中的最后一次完整评估提升为结果；
+    // 换局面、换设置等取消必须丢弃临时结果，避免旧箭头短暂回闪。
+    if (keepResult) ui.pv = active.results.filter(Boolean)
     complete(active)
     stopping = true
     ui.phase = 'stopping'
     send('stop')
     alarm(3400, '停止计算超时')
   }
-  function cancel(reset = false) {
+  function cancel(reset = false, keepResult = false) {
     complete(queued)
     queued = null
-    interrupt()
+    interrupt(keepResult)
     if (reset) clearResult()
   }
   function finishNow() {
@@ -237,6 +250,7 @@ export function createEngine(native, prefs, events = {}) {
     ui.pv = []
     ui.detail = ''
     ui.goal = limit.startsWith('movetime') ? ms : 0
+    Object.assign(ui.progress, { depth: 0, nodes: 0, time: 0, nps: 0 })
     if (job.newGame) send('ucinewgame')
     if (multi) send('setoption name MultiPV value ' + n)
     send('position fen ' + (settings.engineFen || fen))
@@ -257,7 +271,7 @@ export function createEngine(native, prefs, events = {}) {
     if (ui.goal) alarm(ms + 5000, '引擎未按时应答')
     else alarm(60000, '长时间没有分析输出')
   }
-  function search(p, settings = {}, progress = null) {
+  function search(p, settings = {}) {
     const reason = validate(p)
     if (closed || reason) {
       cancel(true)
@@ -270,7 +284,6 @@ export function createEngine(native, prefs, events = {}) {
         p,
         settings: { ...settings },
         resolve,
-        progress,
         results: [],
         done: false,
         failures: 0,
@@ -308,10 +321,14 @@ export function createEngine(native, prefs, events = {}) {
       ui.detail = ''
       pump()
     } else if (active && line.startsWith('info ') && !stopping) {
+      // 深度、节点和用时只是搜索进度，可以实时显示；它们不等于推荐结果，
+      // 不应该改变棋盘箭头、候选列表或最终评分。
+      const progress = parseProgress(line)
+      Object.assign(ui.progress, progress)
       // 深层搜索可能很久没有新主线。只用递增的节点数确认仍在工作，
       // 不覆盖最后一次完整评估，也不延长定时搜索或停止指令的期限。
       if (!ui.goal && clock !== null && line.startsWith('info nodes ')) {
-        const nodes = Number(line.split(' ')[2])
+        const nodes = progress.nodes
         if (Number.isFinite(nodes) && nodes > active.lastNodes) {
           active.lastNodes = nodes
           alarm(60000, '长时间没有分析输出')
@@ -322,9 +339,9 @@ export function createEngine(native, prefs, events = {}) {
       if (!entry || entry.rank > 5 || !entry.pv.length) return
       if (!legal(active.p, ...parseMove(entry.pv[0]))) return
       if (!ui.goal && clock !== null) alarm(60000, '长时间没有分析输出')
+      // info 只是搜索中的临时判断。界面只读取搜索结束后的 ui.pv，避免候选、
+      // 评分和箭头随每次迭代跳动；最终 bestmove 到达时再一次性发布。
       active.results[entry.rank - 1] = entry
-      ui.pv = active.results.filter(Boolean)
-      if (entry.rank === 1) active.progress?.(entry)
     } else if (active && line.startsWith('bestmove ')) {
       freezeTime()
       clear()
@@ -338,11 +355,13 @@ export function createEngine(native, prefs, events = {}) {
         const m = line.split(/\s+/)[1]?.slice(0, 4)
         if (m && /^[a-i]\d[a-i]\d$/.test(m) && legal(job.p, ...parseMove(m))) {
           bootFailures = 0
+          const results = job.results.filter(Boolean)
           ui.best = m
+          ui.pv = results
           complete(job, {
             move: m,
-            pv: job.results.filter(Boolean),
-            main: job.results[0] || null,
+            pv: results,
+            main: results[0] || null,
             fen: toFen(job.p),
           })
         } else {
