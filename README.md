@@ -110,12 +110,15 @@ open JieqiVision.app
 Windows 版由 WebView2 承载 Studio 双棋界面，用 Win32 采集单个窗口。七个引擎中，皮卡鱼正式版及 AB JChess 使用校验后的上游 Windows 发布包，其他五个从源码编译。五个 ONNX 模型在本地用 CPU 推理。需要 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 运行库。
 
 - **运行打包版**　解压整个文件夹，双击 `JieqiVision.exe`。保留旁边的 `_internal` 目录。当前 v2.1.2 的 arm64 安装包仅供 Mac 使用。
-- **从源码运行**　安装 Python 3.14 x64（含 `py` 启动器）、Node.js 22.12+、Visual Studio 2022 或更新版本的「使用 C++ 的桌面开发」工作负载和 Windows SDK。双击 `start-windows.cmd`。首次运行联网安装依赖和校验模型，后续直接启动。
-- **更新和打包**　在仓库根目录执行以下命令重新构建并测试。加上 `-Package` 会在 `vendor/dist/studio/JieqiVision` 生成可独立运行的目录，打包版无需安装 Python、Node.js 或编译工具。
+- **准备编译环境**　需要 Windows 10 / 11 x64、Python 3.14 x64（含 `py` 启动器或已加入 `PATH` 的 `python.exe`），以及 Visual Studio 2022 或更新版本的「使用 C++ 的桌面开发」工作负载和 Windows SDK。不必单独安装 Node.js：构建脚本会在 `vendor\toolchain` 下准备固定版本，并在需要时下载 npm；如需指定其他 Node.js 22.12+，可设置环境变量 `JIEQI_NODE` 指向 `node.exe`。
+- **一键编译**　双击仓库根目录的 `build-windows.cmd`。脚本会先检查环境，再校验并补齐模型和引擎资源、安装依赖、编译宿主与采集 DLL、编译引擎、构建前端并运行测试。首次构建需要联网，之后复用 `vendor` 中的缓存。构建成功后双击 `start-windows.cmd` 启动源码版。
+- **打包独立版**　在仓库根目录打开 PowerShell 并执行下列命令；`-Package` 会在 `vendor/dist/studio/JieqiVision` 生成可独立运行的目录，打包版无需安装 Python、Node.js 或编译工具。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\prepare-windows.ps1 -Package
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Package
 ```
+
+也可以用 `build-windows.cmd -Package` 传参。常用参数：`-SkipTests` 跳过测试（与 `-Package` 同用时也跳过打包版 WebView2 渲染检查）；`-Clean` 清理已编译产物和旧安装包，但保留下载缓存、虚拟环境与 `node_modules`；`-Jobs N` 指定并行编译数，默认按 CPU 自动取 1–8；`-DistPath DIR` 指定打包输出目录。原有 `prepare-windows.ps1` 保留为兼容入口，参数相同。构建日志写入 `vendor\logs\build-*.log`，最近一次结果和失败阶段记录在 `vendor\logs\last-build.txt`。
 
 ### Windows 使用说明
 
@@ -124,4 +127,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\prepare-windows.ps1 -P
 1. 按 Ctrl+L 选择已还原的游戏或投屏窗口，或按 Ctrl+O 打开图片、Ctrl+I 粘贴截图。Ctrl+. 停止采集。若自动定位不准，点「框选棋盘」，从左上角交点拖到右下角交点。
 2. 采集使用 PrintWindow，仅请求目标窗口的客户区。部分硬件加速、受保护或最小化的窗口可能返回黑屏或静止画面。遇到这种情况可用截图导入。自动采样默认开启，截图和 JSON 仅存于 `%LOCALAPPDATA%\JieqiVision\识别样本`，可在识别面板关闭。归档目录与样本目录同级，文件名以 manual- 开头的手动样本保留在原目录。
 3. 自动走棋默认关闭。仅在允许使用引擎的场景中，核对行棋方后开启，程序自动执原窗口下方颜色。需要投屏窗口保持前台、棋盘无遮挡并支持 Win32 鼠标消息。应用只向选定窗口或其子控件发送点击。若无法激活、急停热键被占用或未确认落子，自动操作会停止或无法开启。全局急停为 **Ctrl+Alt+.**。纯视频或不接受窗口消息的投屏可使用跟随分析。
-4. 开发测试可单独运行 `vendor\venv\Scripts\python.exe -X utf8 windows/test_windows.py`。测试使用仓库内的字形模板合成开局，检查框选识别、前端解码、引擎着法、坐标和本地保存。实际皮肤、窗口捕获和反控能力取决于目标软件。
+4. 完整测试已包含在构建流程中。需要单独运行 Python 测试时，先把脚本准备的 Node.js 加入当前终端 `PATH`，再运行测试：
+
+   ```powershell
+   $node = Get-ChildItem vendor\toolchain\node-*-win-x64\node.exe | Select-Object -First 1
+   $env:Path = "$($node.DirectoryName);$env:Path"
+   .\vendor\venv\Scripts\python.exe -X utf8 windows/test_windows.py
+   ```
+
+   测试使用仓库内的字形模板合成开局，检查框选识别、前端解码、引擎着法、坐标和本地保存。实际皮肤、窗口捕获和反控能力取决于目标软件。

@@ -1,4 +1,4 @@
-param([string]$DistPath = 'vendor/dist/studio')
+param([string]$DistPath = 'vendor/dist/studio', [switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 $python = 'vendor\venv\Scripts\python.exe'
@@ -20,6 +20,8 @@ foreach ($dir in 'engines','engines/pika-next','engines/abj','engines/eleeye','e
     New-Item -ItemType Directory -Force $licenseDir | Out-Null
     Get-ChildItem "res/$dir" -File | Where-Object Name -Match '^(LICENSE|Copying|THIRD_PARTY|NNUE-License|AUTHORS|README)' | Copy-Item -Destination $licenseDir
 }
-& $python -X utf8 windows/test_studio.py "$dest\_internal\www\index.html"
-if ($LASTEXITCODE) { throw 'Packaged WebView2 rendering check failed' }
+if (!$SkipTests) {
+    & $python -X utf8 windows/test_studio.py "$dest\_internal\www\index.html"
+    if ($LASTEXITCODE) { throw 'Packaged WebView2 rendering check failed' }
+}
 Write-Host "Built $dest\JieqiVision.exe"
