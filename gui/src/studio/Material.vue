@@ -1,6 +1,15 @@
 <script setup>
+import { capturesAt } from './notation.js'
 import { inject, computed } from 'vue'
-import { names, side, team, hidden, darkCount, sumPool } from './position.js'
+import {
+  names,
+  side,
+  sides,
+  team,
+  hidden,
+  darkCount,
+  sumPool,
+} from './position.js'
 const { s, pos, openPool, variant, reviewCapture } = inject('studio')
 const dark = computed(() => variant.value === 'jieqi')
 const order = ['R', 'N', 'C', 'B', 'A', 'P']
@@ -9,10 +18,10 @@ const count = (c) =>
     ? pos.value.pool[c] || 0
     : pos.value.cells.filter((x) => x === c).length
 const captured = computed(() => {
-  const arr = []
+  const rows = { red: [], black: [] }
   for (let i = s.doc.cursor; i > 0; i = s.doc.nodes[i].parent) {
-    const n = s.doc.nodes[i]
-    if (n.taken && n.taken !== '.') {
+    const node = s.doc.nodes[i]
+    for (const [index, n] of capturesAt(s.doc, i).entries()) {
       const secret =
         n.capture &&
         s.ai !== 'off' &&
@@ -20,13 +29,16 @@ const captured = computed(() => {
       const face = secret ? n.taken : n.capture || n.taken
       const editable =
         hidden(n.taken) &&
+        !node.pair &&
+        !!node.move &&
         !secret &&
         s.ai === 'off' &&
         !s.review &&
         !s.training &&
         !s.pending
-      arr.push({
+      rows[side(n.taken)].push({
         id: i,
+        key: i + '-' + index,
         c: face,
         editable,
         unknown: hidden(face),
@@ -43,8 +55,12 @@ const captured = computed(() => {
       })
     }
   }
-  return arr.reverse()
+  for (const color of sides) rows[color].reverse()
+  return rows
 })
+const capturedCount = computed(
+  () => captured.value.red.length + captured.value.black.length,
+)
 const label = (c) =>
   dark.value
     ? '暗池中候选 ' +
@@ -73,7 +89,7 @@ const label = (c) =>
       <span v-else class="muted smalltext">盘上剩余数量</span>
     </div>
     <div class="material">
-      <div class="material-row" v-for="c in ['red', 'black']" :key="c">
+      <div class="material-row" v-for="c in sides" :key="c">
         <b :class="c">{{ team(c)[0] }}</b>
         <div
           v-for="m in order.map((k) => (c === 'red' ? k : k.toLowerCase()))"
@@ -90,35 +106,42 @@ const label = (c) =>
     <p
       v-if="
         dark &&
-        ['red', 'black'].some(
-          (c) => sumPool(pos.pool, c) > darkCount(pos.cells, c),
-        )
+        sides.some((c) => sumPool(pos.pool, c) > darkCount(pos.cells, c))
       "
       class="muted smalltext"
     >
       含身份未公开的吃子，暗池数量可能多于盘上暗子。
     </p>
-    <section v-if="captured.length" class="capture-list">
-      <h3>吃子记录 · {{ captured.length }} 枚</h3>
-      <div>
-        <template v-for="r in captured" :key="r.id">
-          <button
-            v-if="r.editable"
-            type="button"
-            :class="[side(r.c), { unknown: r.unknown }]"
-            :title="r.title"
-            @click="reviewCapture(r.id)"
-          >
-            {{ names[r.c] }}
-          </button>
-          <span
-            v-else
-            :class="[side(r.c), { unknown: r.unknown }]"
-            :title="r.title"
-          >
-            {{ names[r.c] }}
-          </span>
-        </template>
+    <section v-if="capturedCount" class="capture-list">
+      <h3>吃子记录 · {{ capturedCount }} 枚</h3>
+      <div
+        v-for="color in sides"
+        :key="color"
+        class="capture-row"
+        :data-side="color"
+      >
+        <b :class="color">{{ team(color) }}被吃</b>
+        <div class="capture-pieces">
+          <template v-for="r in captured[color]" :key="r.key">
+            <button
+              v-if="r.editable"
+              type="button"
+              :class="[color, { unknown: r.unknown }]"
+              :title="r.title"
+              @click="reviewCapture(r.id)"
+            >
+              {{ names[r.c] }}
+            </button>
+            <span
+              v-else
+              :class="[color, { unknown: r.unknown }]"
+              :title="r.title"
+            >
+              {{ names[r.c] }}
+            </span>
+          </template>
+        </div>
+        <small>{{ captured[color].length }} 枚</small>
       </div>
     </section>
   </section>

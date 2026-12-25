@@ -82,6 +82,15 @@ class Tests(unittest.TestCase):
         frame = detector.scan(image, [.1, 72/920, .8, 648/920])
         self.assertEqual(frame["tray"], [0, 2, 1, 1, 1, 0, 3, 0] + [0]*8)
         self.assertEqual(frame["jj"]["solid"], 32)
+        # 吃暗后的黑棋会被绿色遮罩压暗，红通道不再比绿通道亮。
+        image.paste((80, 120, 85), (0, 775, 720, 920))
+        for slot, k in enumerate([14, 12, 10]):
+            g = weights[k] * .4 + 35
+            rgb = np.stack([g-5, g, g*.7], axis=2)
+            icon = Image.fromarray(rgb.astype("uint8")).resize((38, 38))
+            image.paste(icon, (round(72+72*(.731*slot-.16))-19, 782))
+        frame = detector.scan(image, [.1, 72/920, .8, 648/920])
+        self.assertEqual(frame["tray"], [0]*8 + [0, 0, 1, 0, 1, 0, 1, 0])
 
     def test_dark_ring_and_edge_glow(self):
         image = fixture()

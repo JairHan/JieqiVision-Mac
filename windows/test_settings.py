@@ -10,9 +10,16 @@ import app
 def check(host):
     w = host.window
     sent = []
+    deadlines = []
+    started = None
     send = host.engine.send
 
     def record(cmd, **options):
+        nonlocal started
+        if cmd.startswith("go "):
+            started = time.monotonic()
+        elif cmd == "stop" and options.get("finish") and started is not None:
+            deadlines.append(time.monotonic() - started)
         send(cmd, **options)
         sent.append(cmd)
 
@@ -82,6 +89,15 @@ def check(host):
         assert controls["threads"]["max"] == str(expected_threads), controls
         assert controls["threads"]["hint"].startswith(f"1-{expected_threads}"), controls
 
+        sizes = w.evaluate_js("""[...document.querySelectorAll(
+            '.engine-settings .field > select, .engine-settings .field > .number-field'
+          )].map(el => {
+            const r = el.getBoundingClientRect()
+            return [r.x, r.width, r.height]
+          })""")
+        assert len(sizes) >= 7 and all(size == sizes[0] for size in sizes), sizes
+        print("Aligned controls:", sizes, flush=True)
+        set_number("深度搜索用时上限", "1")
         set_number("搜索深度", "37")
         set_number("线程数", str(expected_threads))
         apply()
@@ -91,6 +107,8 @@ def check(host):
           depth: document.querySelector('.dialog input[aria-label="搜索深度"]').value,
           threads: document.querySelector('.dialog input[aria-label="线程数"]').value
         }))()"""))
+        assert prefs()["depthSeconds"] == 1
+        assert w.evaluate_js("""document.querySelector('[aria-label="深度搜索用时上限"]').value""") == "1"
         assert saved == {"depth": "37", "threads": str(expected_threads)}, saved
         apply()
 
@@ -99,11 +117,14 @@ def check(host):
         w.run_js("window.onStudyAction(5)")
         wait(lambda: f"setoption name Threads value {expected_threads}" in sent)
         wait(lambda: "go depth 37" in sent)
-        w.run_js("window.onStudyAction(5)")
+        wait(lambda: deadlines and w.evaluate_js("!!document.querySelector('.variations .variation')"))
+        assert len(deadlines) == 1 and .85 <= deadlines[0] < 1.8, deadlines
+        print("Timed depth search returned a prediction:", deadlines, flush=True)
         wait(lambda: w.evaluate_js("!document.querySelector('.pane .actions .mdi-stop-circle-outline')"))
 
         # Values outside the advertised ranges are clamped on apply.
         open_settings()
+        set_number("深度搜索用时上限", "999")
         set_number("搜索深度", "999")
         set_number("线程数", "999")
         apply()
@@ -113,6 +134,7 @@ def check(host):
           depth: document.querySelector('.dialog input[aria-label="搜索深度"]').value,
           threads: document.querySelector('.dialog input[aria-label="线程数"]').value
         }))()"""))
+        assert prefs()["depthSeconds"] == 120
         assert clamped == {"depth": "128", "threads": str(expected_threads)}, clamped
         print(
             "Manual depth/threads inputs use logical CPUs:",

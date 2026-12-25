@@ -505,6 +505,13 @@ export function useLink({
     if (result.kind !== 'wait' || v.uncertain || v.flags?.length)
       sample(frame, v, reason, v.flags || [])
     if (['wait', 'unresolved', 'covered'].includes(result.kind)) {
+      if (
+        ui.mode === 'live' &&
+        result.kind === 'wait' &&
+        !frame.cached &&
+        !v.uncertain
+      )
+        tray.preview(frame.tray)
       pending(result.message, frame, v, result.kind)
       return
     }

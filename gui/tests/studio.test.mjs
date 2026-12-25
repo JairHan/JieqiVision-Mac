@@ -26,6 +26,7 @@ import {
   parseProgress,
 } from '../src/studio/engine.js'
 import {
+  depthLimitMs,
   isOpponentTurn,
   ownSideFor,
   shouldSkipOpponentSearch,
@@ -46,6 +47,8 @@ import {
   documentFor,
   recordMoves,
   changeCapture,
+  capturesAt,
+  append,
 } from '../src/studio/notation.js'
 import {
   logicalThreads,
@@ -139,6 +142,114 @@ test('从两手画面无法推断暗子身份时不捏造翻子，也不多扣�
   assert.equal(doc.nodes.length, 2)
   assert.equal(doc.nodes[1].pair.uci, 'a9a4')
   assert.throws(() => pgn(doc))
+})
+test('漏掉中间帧的吃暗与回吃各记一次，双方视角只补记自己看得到的身份', () => {
+  const p = initial()
+  const a = advance(p, 'b2b9', 'C')
+  const b = advance(a, 'a9b9', 'r')
+  for (const flipped of [false, true]) {
+    const f = new Follower()
+    f.anchor(p, view(p, { flipped }), true, 0)
+    f.observe(view(b, { flipped }), { time: 100, sequence: 1 })
+    const result = f.observe(view(b, { flipped }), { time: 200, sequence: 2 })
+    assert.equal(result.kind, 'move')
+    assert.equal(result.steps.length, 2)
+    const doc = documentFor(p)
+    const tray = new CaptureTray()
+    const counts = Array(16).fill(0)
+    tray.observe(doc, 0, 'start', p.cells, flipped, counts)
+    recordMoves(doc, result.steps, 'link')
+    assert.deepEqual(
+      capturesAt(doc, 1).map((s) => s.taken),
+      ['x', 'X'],
+    )
+    tray.observe(doc, 0, 'move', b.cells, flipped, counts)
+    const next = counts.slice()
+    next[flipped ? 5 : 10] = 1
+    tray.observe(doc, 1, 'same', b.cells, flipped, next)
+    assert.equal(
+      tray.observe(doc, 1, 'same', b.cells, flipped, next),
+      flipped ? 'C' : 'b',
+    )
+    const saved = readDocument(JSON.parse(JSON.stringify(doc)))
+    assert.deepEqual(
+      capturesAt(saved, 1).map((s) => s.capture || s.taken),
+      flipped ? ['x', 'C'] : ['b', 'X'],
+    )
+    const after = stateOf(saved)
+    assert.equal(after.pool.C, flipped ? 1 : 2)
+    assert.equal(after.pool.b, flipped ? 2 : 1)
+    assert.equal(after.captured.b || 0, flipped ? 0 : 1)
+    assert.equal(after.captured.C || 0, 0)
+    assert.equal(validate(after), '')
+  }
+})
+test('双方连续吃子，迟到的吃子栏分批回填，不覆盖上一手', () => {
+  let p = initial()
+  const doc = documentFor(p),
+    tray = new CaptureTray(),
+    counts = Array(16).fill(0)
+  tray.observe(doc, 0, 'start', p.cells, false, counts)
+  for (const [uci, reveal] of [
+    ['b2b9', 'C'],
+    ['i9i8', 'p'],
+    ['h2h9', 'N'],
+  ]) {
+    const next = advance(p, uci, reveal)
+    const before = doc.cursor
+    recordMoves(doc, paths(p, next.cells)[0], 'link')
+    tray.observe(doc, before, 'move', next.cells, false, counts)
+    p = next
+  }
+  for (const index of [12, 10]) {
+    const next = counts.slice()
+    next[index]++
+    tray.observe(doc, doc.cursor, 'same', p.cells, false, next)
+    tray.observe(doc, doc.cursor, 'same', p.cells, false, next)
+    counts[index]++
+  }
+  assert.equal(doc.nodes[1].capture, 'r')
+  assert.equal(doc.nodes[3].capture, 'b')
+  assert.deepEqual(stateOf(doc).captured, { r: 1, b: 1 })
+})
+test('一帧翻子随即被回吃，吃子栏延迟至下一回合仍可补记', () => {
+  const p = initial(),
+    a = advance(p, 'b2b9', 'C'),
+    b = advance(a, 'a9b9', 'r')
+  const c = advance(b, 'a3a4', 'P')
+  const doc = documentFor(p),
+    f = new Follower(),
+    tray = new CaptureTray()
+  const counts = Array(16).fill(0)
+  tray.observe(doc, 0, 'start', p.cells, false, counts)
+  f.anchor(p, view(p), true, 0)
+  f.observe(view(a), { time: 20, sequence: 1 })
+  f.observe(view(b), { time: 90, sequence: 2 })
+  const fast = f.observe(view(b), { time: 190, sequence: 3 })
+  assert.equal(fast.kind, 'move')
+  recordMoves(doc, fast.steps, 'link')
+  assert.equal(doc.nodes[2].taken, 'C')
+  tray.observe(doc, 0, 'move', b.cells, false, counts)
+  recordMoves(doc, paths(b, c.cells)[0], 'link')
+  const next = counts.slice()
+  next[14]++
+  tray.preview(next)
+  assert.equal(tray.observe(doc, 2, 'move', c.cells, false, next), 'p')
+  assert.equal(doc.nodes[1].capture, 'p')
+  assert.equal(stateOf(doc).pool.p, 4)
+  assert.equal(stateOf(doc).pool.P, 4)
+  assert.equal(stateOf(doc).captured.p, 1)
+})
+test('断流接回按净减少数保留吃子，不伪造走法', () => {
+  const p = initial()
+  const b = advance(advance(p, 'b2b9', 'C'), 'a9b9', 'r')
+  const doc = documentFor(p)
+  append(doc, { source: 'gap', fen: toFen(b) })
+  assert.deepEqual(
+    capturesAt(doc, 1).map((s) => s.taken),
+    ['X', 'x'],
+  )
+  assert.equal(doc.nodes[1].move, undefined)
 })
 test('确认被吃暗子身份后同步更新暗池、吃子记录和后续局面', () => {
   let p = initial('jieqi')
@@ -619,6 +730,59 @@ test('长搜仅在节点增加时续期，停止后进度消息不能覆盖停�
     assert.equal(alarms.at(-1), 5500)
   } finally {
     engine.close()
+  }
+})
+
+test('固定深度和连线限时取较短的有效值，局面库区分深度和限时', () => {
+  const prefs = { depthSeconds: 10, autoDepthMs: 3000 }
+  assert.equal(depthLimitMs(prefs), 10000)
+  assert.equal(depthLimitMs(prefs, true), 3000)
+  prefs.depthSeconds = 1
+  assert.equal(depthLimitMs(prefs, true), 1000)
+  prefs.autoDepthMs = 0
+  assert.equal(depthLimitMs(prefs, true), 1000)
+  prefs.depthSeconds = 0
+  assert.equal(depthLimitMs(prefs), 0)
+  assert.equal(depthLimitMs(prefs, true), 0)
+  prefs.autoDepthMs = 3000
+  assert.equal(depthLimitMs(prefs, true), 3000)
+  const key = (depth, finishMs) =>
+    analysisKey(initial(), 'jieqi', { mode: 'depth', depth, finishMs })
+  assert.notEqual(key(80, 0), key(80, 1000))
+  assert.notEqual(key(80, 2000), key(80, 1000))
+  assert.notEqual(key(80, 1000), key(81, 1000))
+})
+
+test('普通分析先到深度就返回，旧的超时回调不能停止下一手', async (t) => {
+  const calls = [],
+    timers = []
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    timers.push({ fn, ms })
+    return timers.length
+  })
+  t.mock.method(globalThis, 'clearTimeout', () => {})
+  const api = createEngine(
+    async (op, data) => calls.push({ op, ...data }),
+    {},
+    {},
+  )
+  try {
+    const p = initial('xiangqi')
+    const done = api.search(p, { mode: 'depth', depth: 1, finishMs: 2000 })
+    const id = calls[0].session
+    for (const text of ['uciok', 'readyok', 'bestmove h2e2'])
+      api.receive({ id, text })
+    assert.equal((await done).move, 'h2e2')
+    const next = api.search(p, { mode: 'depth', depth: 80, finishMs: 1000 })
+    timers.find((t) => t.ms === 2000).fn()
+    assert.equal(calls.at(-1).text, 'go depth 80')
+    timers.find((t) => t.ms === 1000).fn()
+    assert.equal(calls.at(-1).text, 'stop')
+    assert.equal(calls.at(-1).finish, true)
+    api.receive({ id, text: 'bestmove h2e2' })
+    assert.equal((await next).move, 'h2e2')
+  } finally {
+    api.close()
   }
 })
 

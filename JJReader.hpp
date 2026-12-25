@@ -126,7 +126,7 @@ struct Raster{
 #else
     Raster(int width,int height,const uint8_t *rgba):w(width),h(height),pixels(rgba,rgba+size_t(w)*h*4){}
 #endif
-    Cell score(double cx,double cy,double sx,double sy,bool detectedBack=false,int inward=0)const{
+    Cell score(double cx,double cy,double sx,double sy,bool detectedBack=false,int inward=0,bool tray=false)const{
         Cell cell;
         // 取格内绿通道 G 与红色分量 R-G 的协方差。红字和红圈越暗越偏红，
         // 黑字和黑圈则越暗越接近灰色。比较格内变化能抵消投屏的整体色偏。
@@ -153,7 +153,9 @@ struct Raster{
         const double slope=(sumG*sumRG/num-sumGRG)/std::max(1.,contrast);
         // 平坦区域没有足够的明暗差，不按微弱色差判断阵营。
         const int side=(contrast>num*81 ? slope>.08 : cell.red>.085) ? 0 : 8;
-        if(cell.wood<.115)return cell;
+        // 吃暗后 JJ 会把黑子叠上绿色遮罩，木纹不再偏黄。仅在吃子栏允许
+        // 这种低亮度高对比的字形参加匹配，棋盘格仍使用原来的木纹门槛。
+        if(cell.wood<.115 && !(tray && sumG/num<145 && cell.contrast>12))return cell;
         // 将军时两侧的红光只染到空格外缘。仅在检测器没有候选且格心朝内一侧仍为棋盘底色时排除。
         if(inward && innerWood==0 && cell.wood<.40 && cell.contrast<24 && cell.shade==0)
             return cell;
@@ -203,7 +205,7 @@ inline Tray readTray(const Raster &strip,double x,double y,double dx,double dy){
         if(cx-.29*dx<0 || cx+.29*dx>=strip.w || cy-.29*dy<0 || cy+.29*dy>=strip.h)break;
         Cell best;
         for(double v:{0.,-.045,.045})for(double u:{0.,-.04,.04}){
-            auto cell=strip.score(cx+u*dx,cy+v*dy,.69*dx,.71*dy);
+            auto cell=strip.score(cx+u*dx,cy+v*dy,.69*dx,.71*dy,false,0,true);
             if(cell.match>best.match)best=cell;
         }
         if(best.match<.60 || best.lead<.13 || best.id%8==0 || best.id%8==7)break;

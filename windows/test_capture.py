@@ -88,7 +88,9 @@ def check(host):
         wait(lambda: "暗" in captured_text())
         assert w.evaluate_js("""(() => {
           const token = document.querySelector('.capture-list .unknown.black')
-          return !document.querySelector('details.capture-list, details.analysis-tools') &&
+          return document.querySelector('.capture-row[data-side=red] small').textContent.trim() === '0 枚' &&
+            token.closest('.capture-row').dataset.side === 'black' &&
+            !document.querySelector('details.capture-list, details.analysis-tools') &&
             document.querySelector('.analysis-tools .switch').offsetHeight > 0 &&
             token.offsetHeight > 0 && getComputedStyle(token).color ===
               getComputedStyle(document.querySelector('.material-row b.black')).color &&
@@ -120,7 +122,16 @@ def check(host):
         wait(lambda: w.evaluate_js("!!document.querySelector('.dialog .choice')"))
         choose(0, "砲")
         land()
-        wait(lambda: captured_text() == "马,暗")
+        wait(lambda: captured_text() == "暗,马")
+        assert w.evaluate_js("""(() => {
+          const rows = [...document.querySelectorAll('.capture-list .capture-row')]
+          return rows.length === 2 && rows[0].dataset.side === 'red' &&
+            rows[1].dataset.side === 'black' &&
+            rows[0].getBoundingClientRect().bottom <= rows[1].getBoundingClientRect().top &&
+            rows[0].querySelector('.capture-pieces').textContent.trim() === '暗' &&
+            rows[1].querySelector('.capture-pieces').textContent.trim() === '马' &&
+            rows.every(row => row.querySelector('small').textContent.trim() === '1 枚')
+        })()""")
         assert w.evaluate_js("""(() => {
           const token = document.querySelector('.capture-list .unknown.red')
           const style = getComputedStyle(token)

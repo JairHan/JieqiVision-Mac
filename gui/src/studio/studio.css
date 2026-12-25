@@ -976,11 +976,18 @@ body:has(.studio) {
 .studio .field input[type='text'] {
   width: min(68%, 325px);
 }
+.studio .engine-settings .field > select,
+.studio .engine-settings .field > .number-field {
+  box-sizing: border-box;
+  width: min(160px, 52%);
+  min-width: 0;
+  height: 35px;
+  flex-shrink: 0;
+}
 .studio .number-field {
   display: flex;
   align-items: center;
   gap: 7px;
-  width: 160px;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -1576,11 +1583,30 @@ body:has(.studio) {
   font-size: 13px;
   color: var(--muted);
 }
-.studio .capture-list > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  padding: 9px 0 2px;
+.studio .capture-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 3em;
+  align-items: center;
+  gap: 9px;
+  margin-top: 9px;
+}
+.studio .capture-row small {
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.studio .capture-pieces {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(21px, 26px);
+  align-items: center;
+  min-height: 26px;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.studio .capture-pieces:empty::before {
+  content: '—';
 }
 .studio .capture-list span,
 .studio .capture-list button {
@@ -1589,10 +1615,11 @@ body:has(.studio) {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
   font:
-    600 15px 'STKaiti',
+    600 15px/1 'STKaiti',
     'Kaiti SC',
     serif;
 }

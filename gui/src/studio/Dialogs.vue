@@ -4,7 +4,7 @@ import ControlStatus from './ControlStatus.vue'
 import EngineChoice from './EngineChoice.vue'
 import { version } from '../../package.json'
 import { selectedModel } from './models.js'
-import { logicalThreads, MAX_DEPTH } from './hardware.js'
+import { logicalThreads, MAX_DEPTH, MAX_DEPTH_SECONDS } from './hardware.js'
 import { ref, computed, inject, watch } from 'vue'
 import {
   notation,
@@ -180,6 +180,7 @@ const commands = [
       role="dialog"
       aria-modal="true"
       :class="{
+        'engine-settings': s.modal === 'settings' && tab === 'settings',
         big: ['pool', 'log', 'help', 'library', 'crop'].includes(s.modal),
       }"
     >
@@ -364,6 +365,21 @@ const commands = [
               >
             </div>
             <div class="field" v-if="s.form.mode === 'depth'">
+              <span>深度搜索用时上限</span>
+              <span class="number-field">
+                <input
+                  type="number"
+                  v-model.number="s.form.depthSeconds"
+                  min="0"
+                  :max="MAX_DEPTH_SECONDS"
+                  step="1"
+                  inputmode="numeric"
+                  aria-label="深度搜索用时上限"
+                />
+                <span class="number-range">0–{{ MAX_DEPTH_SECONDS }} 秒</span>
+              </span>
+            </div>
+            <div class="field" v-if="s.form.mode === 'depth'">
               <span>自动走棋用时上限</span>
               <select v-model.number="s.form.autoDepthMs">
                 <option
@@ -373,12 +389,13 @@ const commands = [
                   :key="ms"
                   :value="ms"
                 >
-                  {{ ms ? ms / 1000 + ' 秒' : '只看深度' }}
+                  {{ ms ? ms / 1000 + ' 秒' : '不另限时' }}
                 </option>
               </select>
             </div>
             <p class="smalltext muted" v-if="s.form.mode === 'depth'">
-              仅限连线时我方自动走棋。达到用时上限时请求引擎返回当前最佳着法，复核和点击另需时间。
+              深度搜索填 0
+              不限时。达到深度或时间上限即返回当前最佳着法。连线自动走棋取较短的有效上限。
             </p>
             <div
               class="field"

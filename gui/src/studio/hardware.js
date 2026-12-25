@@ -1,4 +1,5 @@
 export const MAX_DEPTH = 128
+export const MAX_DEPTH_SECONDS = 120
 export const MAX_THREADS = 64
 
 // navigator.hardwareConcurrency reports logical processors, not physical cores.

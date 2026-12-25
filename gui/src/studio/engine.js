@@ -332,7 +332,7 @@ export function createEngine(native, prefs, events = {}) {
             at === session &&
             active === job &&
             !job.done &&
-            events.keepAlive?.()
+            (settings.mode === 'depth' || events.keepAlive?.())
           )
             finishNow()
         },

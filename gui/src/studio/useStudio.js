@@ -58,6 +58,7 @@ import {
 import { modelKey, selectedModel, models } from './models.js'
 import { createEngine } from './engine.js'
 import {
+  depthLimitMs,
   isOpponentTurn,
   ownSideFor,
   shouldSkipOpponentSearch,
@@ -73,7 +74,11 @@ import {
 } from './analysisLibrary.js'
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
-import { normalizeEngineSettings } from './hardware.js'
+import {
+  clampInteger,
+  MAX_DEPTH_SECONDS,
+  normalizeEngineSettings,
+} from './hardware.js'
 import { readXQF, convertXQFToJieqiNotation } from '../utils/xqf'
 
 export function useStudio() {
@@ -94,6 +99,7 @@ export function useStudio() {
       mode: 'time',
       ms: 1100,
       depth: 16,
+      depthSeconds: 10,
       autoDepthMs: 5000,
       pv: 3,
       auto: true,
@@ -114,6 +120,7 @@ export function useStudio() {
   })
   if (!['jieqi', 'xiangqi'].includes(prefs.variant)) prefs.variant = 'jieqi'
   Object.assign(prefs, normalizeEngineSettings(prefs, prefs))
+  prefs.depthSeconds = clampInteger(prefs.depthSeconds, 0, MAX_DEPTH_SECONDS, 10)
   const s = reactive({
     compact: false,
     solved: loadValue('solved', {}),
@@ -468,18 +475,6 @@ export function useStudio() {
     }
     if ((player || link.control.armed.value) && settings.mode === 'infinite')
       settings.mode = 'time'
-    if (
-      link.control.armed.value &&
-      p.turn === link.control.side.value &&
-      !link.ui.estimated
-    ) {
-      // 只在托管我方时限定思考时间。固定深度可能长时间没有完整主线，不能无限等待。
-      // 固定用时先让引擎自行结束，超过给定时长一秒再请求交回当前最佳着法。
-      settings.finishMs =
-        settings.mode === 'depth'
-          ? prefs.autoDepthMs
-          : Number(settings.ms) + 1000
-    }
     if (player && s.playClock.active) {
       settings.mode = 'time'
       settings.ms = Math.min(
@@ -489,6 +484,14 @@ export function useStudio() {
     }
     if (player && settings.mode === 'time')
       settings.ms = Math.max(220, settings.ms)
+    const autoMove =
+      link.control.armed.value &&
+      p.turn === link.control.side.value &&
+      !link.ui.estimated
+    if (settings.mode === 'depth')
+      settings.finishMs = depthLimitMs(prefs, autoMove)
+    else if (autoMove && settings.mode === 'time')
+      settings.finishMs = Number(settings.ms) + 1000
     const modelId = e.model || model.value.id
     const pvCount = Math.min(5, Math.max(1, Math.floor(+settings.pv || 1)))
     const cacheKey = extra.only ? '' : analysisKey(p, modelId, settings)
@@ -1225,6 +1228,12 @@ export function useStudio() {
   function applySettings() {
     const limits = normalizeEngineSettings(s.form, prefs)
     s.form.depth = limits.depth
+    s.form.depthSeconds = clampInteger(
+      s.form.depthSeconds,
+      0,
+      MAX_DEPTH_SECONDS,
+      prefs.depthSeconds,
+    )
     s.form.threads = limits.threads
     const restart =
       prefs.threads !== s.form.threads ||

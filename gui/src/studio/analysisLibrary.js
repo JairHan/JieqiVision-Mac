@@ -1,3 +1,4 @@
+import { MAX_DEPTH } from './hardware.js'
 import { legal, parseMove, toFen } from './position.js'
 
 const CACHE_VERSION = 'v1'
@@ -14,10 +15,10 @@ export function analysisKey(p, model, options = {}) {
     .slice(0, 4)
     .join(' ')
   const ms = Math.max(100, Math.min(120000, Math.floor(+options.ms || 900)))
-  const depth = Math.max(1, Math.min(48, Math.floor(+options.depth || 16)))
+  const depth = Math.max(1, Math.min(MAX_DEPTH, Math.floor(+options.depth || 16)))
   const limit =
     options.mode === 'depth'
-      ? 'd' + depth
+      ? 'depth' + depth + '@' + (options.finishMs || 0)
       : options.mode === 'infinite'
         ? 'infinite'
         : 't' + ms

@@ -1,4 +1,5 @@
 <script setup>
+import { depthLimitMs } from './analysisPolicy.js'
 import EngineChoice from './EngineChoice.vue'
 import { selectedModel } from './models.js'
 import { inject, computed } from 'vue'
@@ -76,13 +77,16 @@ const blocked = computed(
         link.series.state.checkingButton)) ||
     result.value,
 )
-const limit = computed(() =>
-  prefs.mode === 'time'
-    ? prefs.ms / 1000 + ' 秒'
-    : prefs.mode === 'depth'
-      ? prefs.depth + ' 层'
-      : '持续分析',
-)
+const limit = computed(() => {
+  if (prefs.mode === 'time') return prefs.ms / 1000 + ' 秒'
+  if (prefs.mode !== 'depth') return '持续分析'
+  const autoMove =
+    link.control.armed.value &&
+    pos.value.turn === link.control.side.value &&
+    !ui.estimated
+  const ms = depthLimitMs(prefs, autoMove)
+  return prefs.depth + ' 层' + (ms ? ' / ' + ms / 1000 + ' 秒' : '')
+})
 const heading = computed(
   () =>
     result.value ||
