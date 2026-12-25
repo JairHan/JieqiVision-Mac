@@ -8,16 +8,16 @@
       ><small v-else>本机处理</small>
     </div>
     <div class="v-actions">
-      <button class="primary" @click="action('pick')" title="⌘L">
+      <button class="primary" @click="action('pick')" :title="windows ? 'Ctrl+L' : '⌘L'">
         <v-icon size="16">mdi-monitor</v-icon>
         {{ mode === 'live' ? '换窗口' : '选择窗口' }}
       </button>
       <button v-if="mode === 'live'" @click="togglePause">
         {{ paused ? '继续跟随' : '暂停' }}
       </button>
-      <button v-else @click="action('photo')" title="⌘O">打开图片</button>
+      <button v-else @click="action('photo')" :title="windows ? 'Ctrl+O' : '⌘O'">打开图片</button>
       <button v-if="mode" @click="action('end')">停止</button>
-      <button v-else @click="action('clip')" title="⌘I">粘贴图片</button>
+      <button v-else @click="action('clip')" :title="windows ? 'Ctrl+I' : '⌘I'">粘贴图片</button>
     </div>
     <div class="v-message" :class="{ notice: warn }">
       {{ message || '选择游戏或手机投屏窗口，自动跟随局面' }}
@@ -47,12 +47,12 @@
       >
         标记错例
       </button>
-      <button @click="action('showSamples')" title="在访达中打开识别样本">
+      <button @click="action('showSamples')" title="打开识别样本">
         样本 {{ samples.count }}
       </button>
     </div>
     <div v-if="mode !== 'image'" class="storage-line">
-      <button @click="action('showArchive')" title="在访达中打开历史样本">
+      <button @click="action('showArchive')" title="打开历史样本">
         归档 {{ samples.archived || 0 }} 组
       </button>
       <span>合计 {{ samples.used || 0 }} MiB / 4 GiB</span>
@@ -118,7 +118,7 @@
           class="move-toggle"
           role="switch"
           :aria-checked="armed"
-          :disabled="!allowed && !armed && !arming"
+          :disabled="(selecting || !allowed) && !armed && !arming"
           @click="toggle"
         >
           自动走棋 <i :class="{ lit: armed }"></i>
@@ -131,10 +131,23 @@
         </button>
       </div>
       <div class="panic" v-if="armed">
-        全局急停 <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>.</kbd>　请保持投屏在前台
+        全局急停 <kbd>{{ windows ? 'Ctrl' : '⌃' }}</kbd> <kbd>{{ windows ? 'Alt' : '⌥' }}</kbd> <kbd>.</kbd>　请保持投屏在前台
       </div>
     </div>
   </section>
+  <v-dialog v-model="picking" max-width="540" scrollable>
+    <v-card>
+      <v-card-title>选择要跟随的窗口</v-card-title>
+      <v-card-text>
+        <p v-if="!targets.length">请先打开并还原游戏或投屏窗口。</p>
+        <v-list v-else>
+          <v-list-item v-for="item in targets" :key="item.id" :title="item.title"
+            prepend-icon="mdi-monitor" @click="selectTarget(item.id)" />
+        </v-list>
+      </v-card-text>
+      <v-card-actions><v-btn @click="picking = false">取消</v-btn></v-card-actions>
+    </v-card>
+  </v-dialog>
   <v-dialog :model-value="!!preview" persistent max-width="920">
     <v-card class="pa-4">
       <strong class="mb-2">从棋盘最左上角的交点拖到最右下角的交点</strong>
@@ -172,10 +185,10 @@ import {
   onUnmounted,
   watch,
 } from 'vue'
-import { native } from '../native'
+import { native, windows } from '../native'
 import { useWindowPlay } from '../useWindowPlay.js'
 import { useConfigManager } from '../composables/useConfigManager'
-import { decode, fen, transition, twoPlies, localRepair } from '../vision.js'
+import { decode, fen, transition, twoPlies, localRepair, matchesSelection, beforeSelection, observeReveal } from '../vision.js'
 const game = inject('game-state'),
   engine = inject('engine-state'),
   emit = defineEmits(['following'])
@@ -184,6 +197,7 @@ const mode = ref(''),
   message = ref(''),
   turn = ref(''),
   paused = ref(false),
+  selecting = ref(false),
   warn = ref(false),
   auto = ref(true),
   state = ref(null)
@@ -212,6 +226,7 @@ function cancelWait() {
 }
 const host = window
 let stableKey = ''
+let observed = null
 const {
   side,
   armed,
@@ -246,8 +261,32 @@ function note(msg, bad = false) {
     off('画面或局面不确定，已关闭自动走棋')
   canAccept.value = !rejecting && (!!pending || !!state.value?.uncertain)
 }
+const picking = ref(false)
+const targets = ref([])
+async function selectTarget(id) {
+  picking.value = false
+  try {
+    await native('follow', { id })
+  } catch (e) {
+    note(String(e), true)
+  }
+}
+function shortcut(e) {
+  if (!e.ctrlKey || e.altKey || e.shiftKey || e.repeat || preview.value || picking.value) return
+  const cmd = { l: 'pick', o: 'photo', i: 'clip', '.': 'end' }[e.key.toLowerCase()]
+  if (cmd) {
+    e.preventDefault()
+    action(cmd)
+  }
+}
 async function action(cmd) {
   try {
+    if (windows && cmd === 'pick') {
+      off()
+      targets.value = await native('pick')
+      picking.value = true
+      return
+    }
     await native(cmd)
   } catch (e) {
     note(String(e), true)
@@ -262,6 +301,20 @@ function halt() {
   engine.pvMoves.value = []
   engine.multiPvMoves.value = []
 }
+const { getAnalysisSettings } = useConfigManager()
+// Reloading the same INI can replace the object and turn numbers into strings.
+watch(
+  () => {
+    const s = getAnalysisSettings()
+    return JSON.stringify([s.analysisMode, Number(s.movetime), Number(s.maxDepth),
+      Number(s.maxThinkTime), Number(s.maxNodes), s.advancedScript || ''])
+  },
+  () => {
+    if (!mode.value || !auto.value || !state.value || !turn.value ||
+        pending || rejecting || paused.value || warn.value || state.value.uncertain) return
+    analyse()
+  },
+)
 async function analyse() {
   halt()
   const token = sequence
@@ -296,16 +349,7 @@ async function analyse() {
     !engine.isEngineLoaded.value
   )
     return
-  const settings = {
-    analysisMode: 'movetime',
-    movetime: Math.min(
-      60000,
-      Math.max(
-        100,
-        Number(useConfigManager().getAnalysisSettings()?.movetime) || 1000,
-      ),
-    ),
-  }
+  const settings = { ...getAnalysisSettings() }
   engine.startAnalysis(settings, [], game.generateFen())
 }
 function load(p, side, counts, captured) {
@@ -337,6 +381,7 @@ function describe() {
     )
 }
 function setSide(side) {
+  observed = null
   if (armed.value || arming.value) off('行棋方改变，请重新开启')
   if (pending) {
     note('请先接受当前局面或重新定位', true)
@@ -367,7 +412,8 @@ function commit(p, rebase = false) {
       taken = { ...game.capturedUnrevealedPieceCounts.value }
     } else {
       const mv = transition(prev, p)
-      const moves = mv ? [mv] : twoPlies(prev, p, turn.value)
+      const proof = observed && performance.now() < observed.expires ? observed : null
+      const moves = mv ? [mv] : twoPlies(prev, p, turn.value, game.legalRecapture, proof)
       if (
         !moves ||
         (turn.value &&
@@ -379,6 +425,8 @@ function commit(p, rebase = false) {
         note('变化不符合一步走棋，核对后可点「接受当前局面」', true)
         return
       }
+      if (moves.length === 2 && moves[0].reveal && moves[0].uci.slice(2) === moves[1].uci.slice(2))
+        off('已复核连续吃子，请核对后重新开启')
       changed(moves, prev, p)
       // 只扣除亲眼看到翻出的棋种，已知明子被吃时不放回池中。
       pool = { ...game.unrevealedPieceCounts.value }
@@ -400,6 +448,7 @@ function commit(p, rebase = false) {
   halt()
   load(p, turn.value, pool, taken)
   state.value = p
+  observed = null
   pending = null
   describe()
   nextTick(analyse)
@@ -498,11 +547,37 @@ function waitForBoard(frame, issue, candidate = '') {
 
 function update(frame) {
   if (!mode.value || paused.value || preview.value) return
+  if (mode.value === 'live' && state.value && !pending) {
+    const evidence = observeReveal(frame, state.value, turn.value)
+    if (evidence) observed = { ...evidence, expires: performance.now() + 5000 }
+  }
+  if (mode.value === 'live' && !pending && matchesSelection(frame, state.value)) {
+    const resume = warn.value && !selecting.value && !!turn.value
+    cancelWait()
+    selecting.value = true
+    stableKey = ''
+    prior = ''
+    note('棋子已选中，保留当前分析，等待落子')
+    if (resume) nextTick(analyse)
+    return
+  }
+  if (selecting.value) {
+    selecting.value = false
+    describe()
+  }
   let p
   try {
-    p = decode(frame)
+    if (mode.value === 'live' && !pending) {
+      p = beforeSelection(frame, state.value, turn.value, game.getAllLegalMovesForCurrentPosition)
+      if (p) selecting.value = true
+    }
+    if (!p) p = decode(frame)
   } catch (e) {
     waitForBoard(frame, e.message)
+    return
+  }
+  if (p.lifted && mode.value === 'live' && state.value) {
+    waitForBoard(frame, '棋子仍处于选中状态，请取消选中或完成走棋')
     return
   }
   const key = p.board + ':' + p.flipped
@@ -526,11 +601,6 @@ function update(frame) {
     }
     prior = key
   }
-  // 短暂抬起的棋子只作为候选，不让它覆盖已经稳定的同一棋盘。
-  if (p.lifted && mode.value === 'live' && state.value?.board === p.board) {
-    waitForBoard(frame, '棋子仍处于选中状态，请取消选中或完成走棋')
-    return
-  }
   cancelWait()
   const diffs = state.value
     ? p.cells.filter((c, i) => state.value.cells[i] !== c).length
@@ -550,7 +620,7 @@ function update(frame) {
     sendSample(frame, p, reason, p.flags || [])
   if (p.uncertain && armed.value && p.board === state.value?.board)
     off('有棋子无法确认，已停止自动走棋')
-  stableKey = p.uncertain ? '' : key
+  stableKey = p.uncertain || selecting.value ? '' : key
   // 同一识别结果至少通过两次检查，对静止窗口再检查最后一帧。
   if (mode.value === 'live' && key !== prior) {
     prior = key
@@ -617,6 +687,8 @@ function update(frame) {
   commit(p)
 }
 function status(e) {
+  observed = null
+  selecting.value = false
   cancelWait()
   lastSample.value = null
   lastSaved = ''
@@ -643,6 +715,7 @@ function status(e) {
   document.documentElement.classList.toggle('vision-following', !!mode.value)
 }
 async function togglePause() {
+  observed = null
   cancelWait()
   off()
   paused.value = !paused.value
@@ -660,6 +733,8 @@ async function togglePause() {
   }
 }
 async function reset(accept) {
+  observed = null
+  selecting.value = false
   cancelWait()
   off()
   if (accept && pending) {
@@ -684,6 +759,7 @@ async function reset(accept) {
   await native('region', { rect: [] })
 }
 async function crop() {
+  observed = null
   cancelWait()
   off()
   wasPaused = paused.value
@@ -761,6 +837,7 @@ watch(
   },
 )
 onMounted(() => {
+  if (windows) window.addEventListener('keydown', shortcut)
   host.onSampleStatus = (s) => {
     samples.value = s
   }
@@ -771,6 +848,7 @@ onMounted(() => {
 onUnmounted(() => {
   cancelWait()
   if (mode.value) native('end')
+  window.removeEventListener('keydown', shortcut)
   delete host.onSampleStatus
   delete host.onScanBoxes
   delete host.onScanStatus

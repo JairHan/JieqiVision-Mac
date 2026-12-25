@@ -2996,6 +2996,44 @@ export function useChessGame() {
     return getValidMovesForPiece(selectedPiece)
   })
 
+  // Check the two observed moves on a temporary board, including pins and check.
+  function legalRecapture(first: string, second: string, reveal: string | null = null): boolean {
+    const original = pieces.value
+    const at = (square: string) => {
+      const col = square.charCodeAt(0) - 97
+      const row = 9 - Number(square[1])
+      return isBoardFlipped.value ? { row: 9 - row, col: 8 - col } : { row, col }
+    }
+    const find = (square: string) => {
+      const { row, col } = at(square)
+      return pieces.value.find(p => p.row === row && p.col === col)
+    }
+    const dst = first.slice(2)
+    if (dst !== second.slice(2)) return false
+    const { row, col } = at(dst)
+    try {
+      pieces.value = original.map(p => ({ ...p }))
+      const mover = find(first)
+      if (!mover || mover.isKnown === !!reveal || getPieceSide(mover) !== sideToMove.value ||
+          !isMoveValid(mover, row, col)) return false
+      pieces.value = pieces.value.filter(p => p.row !== row || p.col !== col)
+      // A hidden piece derives its side from its square. After crossing the river
+      // the reply must be checked against the revealed piece, on the same side.
+      if (reveal) {
+        mover.name = getPieceNameFromChar(reveal)
+        mover.isKnown = true
+        if (getPieceSide(mover) !== sideToMove.value) return false
+      }
+      mover.row = row
+      mover.col = col
+      const reply = find(second)
+      return !!reply && getPieceSide(reply) !== sideToMove.value &&
+        isMoveValid(reply, row, col)
+    } finally {
+      pieces.value = original
+    }
+  }
+
   // Get all legal moves for the current position (for variation analysis)
   const getAllLegalMovesForCurrentPosition = (): string[] => {
     const legalMoves: string[] = []
@@ -3293,6 +3331,7 @@ export function useChessGame() {
     wouldBeInCheckAfterMove,
     getValidMovesForSelectedPiece,
     getAllLegalMovesForCurrentPosition,
+    legalRecapture,
     undoLastMove,
     updateAllPieceZIndexes,
     updateMoveComment,

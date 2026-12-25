@@ -273,8 +273,85 @@ function reviewJJ(frame, cells, evidence, seen, weak) {
   return p
 }
 
+const jjKinds = 'KABNRCPXkabnrcpx'
+
+// 抬起的棋子会遮住正上方交点的一小部分。只验证上一盘面是否仍然成立，
+// 不补新棋、不改变轮次，也不把该帧用作自动走棋的复核依据。
+export function matchesSelection(frame, previous) {
+  if (!previous || previous.uncertain || previous.manualReview || !(frame.jj?.solid >= 5))
+    return false
+  const { squares, fit } = frame.jj
+  const selected = squares.findIndex((s) => s[6])
+  if (selected < 0 || squares.some((s, i) => s[6] && i !== selected)) return false
+  const [x, y, dx, dy] = fit
+  const expected = (i) => previous.cells[previous.flipped ? 89 - i : i]
+  const seen = new Map()
+  for (const [k, score, u, v] of frame.boxes) {
+    if (k < 5 || score < .5) continue
+    const col = Math.round((u - x) / dx), row = Math.round((v - y) / dy)
+    if (col < 0 || col > 8 || row < 0 || row > 9) continue
+    const i = row * 9 + col
+    if (expected(i) === '.' || seen.has(i)) return false
+    seen.set(i, [labels[k], score])
+  }
+  if (!seen.has(selected)) return false
+  return squares.every((s, i) => {
+    const [id, match, lead, wood, , shade] = s
+    const old = expected(i)
+    if (old === '.') {
+      if (shade > 64) return false
+      return id < 0 || selectionOverlay(s, i, selected)
+    }
+    if (jjKinds[id] !== old) return false
+    if (match >= 670 && lead >= 110 && wood >= 30) return true
+    // 正上方的暗子被挡住一部分时，要求检测器与木纹、阵营均一致。
+    const [label, score] = seen.get(i) || []
+    return i === selected - 9 && label === 'x' && score > .85 &&
+      old.toLowerCase() === 'x' && match > 480 && lead > 180 && wood >= 60
+  })
+}
+
+// JJ 选子后的小红点会落在空格中心。只有上帧为空、无检测框、
+// 木纹覆盖很少且没有可读字形，才作为落点提示处理。
+function selectionOverlay(s, i, selected) {
+  const [, match, , wood, ink, shade] = s
+  return (i === selected - 9 && wood < 30 && match < 450) ||
+    (wood < 27 && ink >= 10 && shade <= 12 && match < 360)
+}
+
+// 前一手尚未连续确认，对手已经选子。选中格必须与上次相同，
+// 其余变化必须独立构成一步合法走棋。仅用于跟随，不用于点击复核。
+export function beforeSelection(frame, previous, turn, legalMoves) {
+  if (!previous || previous.uncertain || previous.manualReview || !turn ||
+      !(frame.jj?.solid >= 5)) return null
+  const { squares, fit: [x, y, dx, dy] } = frame.jj
+  const selected = squares.findIndex(s => s[6])
+  if (selected < 0 || squares.some((s, i) => s[6] && i !== selected)) return null
+  const old = i => previous.cells[previous.flipped ? 89 - i : i]
+  const [id, score, lead] = squares[selected]
+  if (old(selected) !== jjKinds[id] || sideName(old(selected)) === turn ||
+      score < 750 || lead < 160) return null
+  const seen = new Set()
+  for (const [k, s, u, v] of frame.boxes) {
+    if (k >= 5 && s >= .34)
+      seen.add(9 * Math.round((v - y) / dy) + Math.round((u - x) / dx))
+  }
+  if (!seen.has(selected)) return null
+  const clean = squares.map((s, i) => {
+    if (i === selected) return [...s.slice(0, 6), 0, s[7]]
+    if (old(i) === '.' && !seen.has(i) && selectionOverlay(s, i, selected))
+      return [-1, 0, 0, 0, 0, 0, 0, 0]
+    return s
+  })
+  const p = decodeJJ({ ...frame, jj: { ...frame.jj, squares: clean } }, selected)
+  if (p.uncertain || p.flipped !== previous.flipped) return null
+  const move = transition(previous, p)
+  if (!move || move.turn === turn || !legalMoves().includes(move.uci)) return null
+  return p
+}
+
 // 对木纹 JJ 棋子，用逐格笔画证据复查漏框和同色误判。动画和结算界面只等待，不猜棋种。
-function decodeJJ(frame) {
+function decodeJJ(frame, selected = -1) {
   const { fit, squares } = frame.jj
   const [x, y, dx, dy] = fit
   const cells = Array(90).fill('.'),
@@ -294,14 +371,15 @@ function decodeJJ(frame) {
     const col = Math.round((u - x) / dx),
       row = Math.round((v - y) / dy)
     if (col < 0 || row < 0 || col > 8 || row > 9) continue
+    const pos = row * 9 + col
+    const raised = (squares[pos][6] || pos === selected) && v < y + row * dy
     if (
       Math.abs((u - x) / dx - col) > 0.32 ||
-      Math.abs((v - y) / dy - row) > 0.32
+      Math.abs((v - y) / dy - row) > (raised ? 0.44 : 0.32)
     ) {
       if (s > 0.65) throw Error('棋子偏离交点，请检查框选范围')
       continue
     }
-    const pos = row * 9 + col
     if (!seen.has(pos) || seen.get(pos)[1] < s) seen.set(pos, [labels[k], s])
   }
   // 半透明横幅会压低局部对比度。与同一画面中的其他暗子比较，避免把整窗偏暗当成遮挡。
@@ -314,7 +392,6 @@ function decodeJJ(frame) {
     .sort((a, b) => a - b)
   const dim = backs.length >= 5 ? backs[Math.floor(backs.length / 2)] * 0.55 : 0
   const weak = []
-  const kinds = 'KABNRCPXkabnrcpx'
   let uncertain = 0
   for (let i = 0; i < 90; ++i) {
     const [id, match, lead, wood, redInk, shade, lifted] = squares[i]
@@ -330,7 +407,7 @@ function decodeJJ(frame) {
       weak.push(i)
       continue
     }
-    const label = kinds[id]
+    const label = jjKinds[id]
     const c = label === 'X' ? 'x' : label
     if (!c) throw Error('棋子字形不清')
     const row = Math.floor(i / 9),
@@ -490,12 +567,64 @@ export function transition(prev, now) {
   }
 }
 
+// 吃子特效可能挡住棋盘中央，边缘的翻子仍可读。仅记录证据，不提交残缺棋盘。
+export function observeReveal(frame, prev, turn) {
+  if (!prev || !turn || prev.uncertain || prev.manualReview || !(frame.jj?.solid >= 10))
+    return null
+  const { squares, fit: [x, y, dx, dy] } = frame.jj
+  const missing = [], revealed = []
+  for (let i = 0; i < 90; i++) {
+    const j = prev.flipped ? 89 - i : i
+    const near = b => Math.abs((b[2] - x) / dx - j % 9) < .18 &&
+      Math.abs((b[3] - y) / dy - Math.floor(j / 9)) < .18
+    const old = prev.cells[i]
+    const [id, match, lead, wood, , shade, lifted] = squares[j]
+    const piece = jjKinds[id]
+    if (old.toLowerCase() === 'k' && (piece !== old || match < 700)) return null
+    if (old.toLowerCase() === 'x' && sideName(old) === turn && id < 0 &&
+        wood < 10 && shade < 15 && !frame.boxes.some(b => b[0] >= 5 && near(b)))
+      missing.push(i)
+    if (!piece || !stock[piece] || sideName(piece) !== turn ||
+        (old !== '.' && sideName(old) === turn) || lifted ||
+        match < 850 || lead < 220 || wood < 30) continue
+    // 模板和独立分类器必须一致，阵营还要通过中心墨色检查。
+    if (frame.alternate?.boxes.some(b =>
+      b[1] >= .5 && near(b) && glyphs[b[6]] === piece.toUpperCase() &&
+      b[7] >= .8 && (red(piece) ? b[9] > 160 && b[9] > 2*b[10] :
+                                b[10] > 160 && b[10] > 2*b[9])))
+      revealed.push({ dst: i, piece })
+  }
+  if (missing.length !== 1 || revealed.length !== 1) return null
+  return { prev, turn, src: missing[0], ...revealed[0] }
+}
+
 // 短时间内双方各走一步时，只有两边都能唯一确定起止格才允许跨帧同步。
-export function twoPlies(prev, now, turn) {
+export function twoPlies(prev, now, turn, legalRecapture, observed) {
   if (!turn) return null
   const a = prev.cells,
     b = now.cells
   const diff = a.map((c, i) => (c === b[i] ? -1 : i)).filter((i) => i >= 0)
+  // 连续两手落在同一格时，第一手明子已被吃掉，只有三个格点变化。
+  // 若第一手是暗子，必须有本次局面中途翻明的证据。
+  if (diff.length === 3 && legalRecapture && !now.uncertain && !now.manualReview) {
+    const emptied = diff.filter((i) => b[i] === '.')
+    const dst = diff.find((i) => b[i] !== '.')
+    if (emptied.length !== 2 || dst === undefined || sideName(b[dst]) === turn)
+      return null
+    const src = emptied.find((i) => sideName(a[i]) === turn)
+    if (src === undefined || a[src].toLowerCase() === 'k') return null
+    const hidden = a[src].toLowerCase() === 'x'
+    if (hidden && (!observed || observed.prev !== prev || observed.turn !== turn ||
+        observed.src !== src || observed.dst !== dst || !stock[observed.piece] ||
+        now.flipped !== prev.flipped)) return null
+    const cells = a.slice()
+    cells[src] = '.'
+    cells[dst] = hidden ? observed.piece : a[src]
+    const first = transition(prev, { cells })
+    const second = transition({ cells }, now)
+    if (!first || !second || !legalRecapture(first.uci, second.uci, first.reveal)) return null
+    return [first, second]
+  }
   if (diff.length !== 4) return null
   const moves = []
   for (const color of [turn, opposite(turn)]) {

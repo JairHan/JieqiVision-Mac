@@ -1,7 +1,20 @@
 // 只转发本应用内置皮卡鱼的 UCI 消息，界面无需获取外部文件路径。
 const host = window as any
-export const native = (op: string, data: any = {}) =>
-  host.webkit.messageHandlers.native.postMessage({ op, ...data })
+export const windows = !!host.chrome?.webview
+const ready = new Promise<void>((resolve) => {
+  if (!windows || host.pywebview?.api) resolve()
+  else window.addEventListener('pywebviewready', () => resolve(), { once: true })
+})
+// WebView2 dispatches calls on separate threads. Preserve UCI command order.
+let engineQueue = Promise.resolve()
+export const native = (op: string, data: any = {}): Promise<any> => {
+  if (!windows) return host.webkit.messageHandlers.native.postMessage({ op, ...data })
+  const call = () => ready.then(() => host.pywebview.api.request(op, data))
+  if (!['start', 'send', 'stop'].includes(op)) return call()
+  const result = engineQueue.then(call)
+  engineQueue = result.catch(() => {})
+  return result
+}
 host.onPikaExit = () => window.dispatchEvent(new Event('pika-exited'))
 const events = new Map<string, Set<any>>()
 export async function listen<T>(name: string, fn: (e: { payload: T }) => void) {

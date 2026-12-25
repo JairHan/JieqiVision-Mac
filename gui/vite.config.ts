@@ -4,14 +4,18 @@ import path from 'path'
 const host = process.env.TAURI_DEV_HOST
 
 // https://vitejs.dev/config/
-export default defineConfig(async () => ({
+export default defineConfig(async ({ mode }) => ({
   plugins: [
     vue(),
 
   ],
   esbuild: { pure: ['console.log','console.debug','console.info'] },
   base:'./',
-  build: {target:'safari16', rollupOptions:{output:{inlineDynamicImports:true,format:'iife'}}},
+  // WebView2 loads ES modules directly. IIFE asset URLs depend on
+  // document.currentScript, which is null in a module script.
+  build: mode === 'windows'
+    ? { target: 'es2020' }
+    : { target: 'safari16', rollupOptions: { output: { inlineDynamicImports: true, format: 'iife' } } },
   resolve: {
     alias: {
       '@tauri-apps/api/core': path.resolve(__dirname, './src/native.ts'),
