@@ -438,11 +438,6 @@
   const deleting = ref(false)
   const refreshingStats = ref(false)
 
-  // Import/Export
-  // Removed manual file input; we'll use system open dialog directly
-  const exportFormat = ref('jb')
-  const exportFormats = [{ title: 'JB (Binary)', value: 'jb' }]
-
   // Edit move dialog
   const editMoveDialog = ref(false)
   const editingMove = ref<MoveData | null>(null)

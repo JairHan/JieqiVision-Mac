@@ -1,4 +1,6 @@
+#pragma once
 #import <Cocoa/Cocoa.h>
+#include "LayoutReader.hpp"
 #include <onnxruntime_cxx_api.h>
 #include <cmath>
 #include <algorithm>
@@ -13,7 +15,9 @@ class Detector {
     std::vector<unsigned char> rgba=std::vector<unsigned char>(L*4);
     std::vector<float> channels=std::vector<float>(L*3);
 public:
-    explicit Detector(const char *path,const char *classifier,const char *locator) {
+    std::unique_ptr<LayoutReader> layout;
+    explicit Detector(const char *path,const char *classifier,const char *locator,const char *pose=nullptr,const char *normal=nullptr) {
+        if(pose && normal)layout=std::make_unique<LayoutReader>(env,pose,normal);
         Ort::SessionOptions opt;
         opt.SetIntraOpNumThreads(3);
         opt.SetInterOpNumThreads(1);

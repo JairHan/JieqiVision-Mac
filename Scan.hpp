@@ -1,13 +1,17 @@
 #include "Vision.hpp"
 #include "JJReader.hpp"
+#include "VisibleBoard.hpp"
 
 // 自动定位后只重采样棋盘，避免将计时器、被吃棋子和按钮当成盘内棋子。
-static NSDictionary *scanFrame(Detector &det,CGImageRef img,CGRect manual) {
+static NSDictionary *scanFrame(Detector &det,CGImageRef img,CGRect manual,NSInteger reader=0,bool verify=false) {
     CGFloat w=CGImageGetWidth(img),h=CGImageGetHeight(img);
     CGRect board=CGRectZero;
     bool fixed=!CGRectIsEmpty(manual);
     if(fixed) board=CGRectMake(manual.origin.x*w,manual.origin.y*h,manual.size.width*w,manual.size.height*h);
-    else {
+    if(reader==3 && det.layout){
+        if(auto result=readVisibleBoard(det,img,board,verify))return result;
+    }
+    if(!fixed) {
         NSArray *all=det.predict(img);
         for(NSArray *b in all) {
             if([b[0] intValue]!=4 || [b[1] floatValue]<.28)continue;
@@ -16,6 +20,11 @@ static NSDictionary *scanFrame(Detector &det,CGImageRef img,CGRect manual) {
             board=CGRectMake([b[2] doubleValue]-width/2,[b[3] doubleValue]-height/2,width,height);
             break;
         }
+    }
+    if(CGRectIsEmpty(board) && det.layout){
+        // 跨皮肤后第一套检测器可能找不到棋盘；只借用四角位置，不把未知暗子硬解成明子。
+        NSArray *g=det.layout->read(img,CGRectZero)[@"grid"];
+        if(g.count==4)board=CGRectMake([g[0] doubleValue],[g[1] doubleValue],[g[2] doubleValue],[g[3] doubleValue]);
     }
     if(CGRectIsEmpty(board))return @{@"error":@"没找到完整棋盘，请放大窗口或框选棋盘"};
     const auto rect=CGRectIntegral(CGRectIntersection(CGRectInset(board,-board.size.width*.09,-board.size.height*.08),CGRectMake(0,0,w,h)));
@@ -36,7 +45,14 @@ static NSDictionary *scanFrame(Detector &det,CGImageRef img,CGRect manual) {
         return @{@"error":@"当前是结算页，等待新对局",@"covered":@YES};
     }
     // 只有多枚棋子同时命中 JJ 字体时才启用逐格路径，其他皮肤保留原有识别流程。
-    BOOL standard=[jj[@"solid"] intValue]>=5;
+    // 手动选择通用皮肤时跳过木纹判别，结算遮罩仍执行拦截。
+    if(reader==1)jj=nil;
+    if(reader==2&&[jj[@"solid"] intValue]>=3&&[jj[@"solid"] intValue]<5){
+        NSMutableDictionary *preferred=[jj mutableCopy];
+        preferred[@"woodPreferred"]=@YES;
+        jj=preferred;
+    }
+    BOOL standard=[jj[@"solid"] intValue]>=5 || [jj[@"woodPreferred"] boolValue];
     // 只有存在不清晰的格子时才额外跑独立的棋子定位和字形网络。
     // 原始检测框仍供逐格识别检查移动和遮挡，两条路径的结果不互相覆盖。
     bool weak=false;

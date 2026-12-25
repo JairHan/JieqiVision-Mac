@@ -99,21 +99,7 @@
     </template>
     <div class="move-block" v-if="mode !== 'image'">
       <div class="v-turn">
-        <span>我执</span>
-        <button
-          :class="{ sel: side === 'red' }"
-          :disabled="armed || arming"
-          @click="side = 'red'"
-        >
-          红方
-        </button>
-        <button
-          :class="{ sel: side === 'black' }"
-          :disabled="armed || arming"
-          @click="side = 'black'"
-        >
-          黑方
-        </button>
+        <span>我执 · {{ side ? (side === 'red' ? '红方' : '黑方') : '等待棋盘' }}（原窗口下方）</span>
         <button
           class="move-toggle"
           role="switch"
@@ -223,6 +209,7 @@ const {
   toggle,
   changed,
 } = useWindowPlay({
+  native,
   game,
   engine,
   mode,
@@ -358,7 +345,6 @@ function commit(p, rebase = false) {
   let pool = { ...p.unseen },
     taken = {}
   const prev = state.value
-  if (!prev) side.value = p.flipped ? 'black' : 'red'
   if (prev && (p.start || prev.flipped !== p.flipped)) changed(null, prev, p)
   if (p.start) turn.value = 'red'
   else if (prev && !rebase) {

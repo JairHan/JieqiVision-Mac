@@ -30,12 +30,129 @@ export const sideName = (c) => (red(c) ? 'red' : 'black')
 export const opposite = (t) => (t === 'red' ? 'black' : 'red')
 export function decode(frame) {
   if (frame.error) throw Error(frame.error)
+  if (frame.layout) return decodeLayout(frame)
   if (
-    frame.jj?.solid >= 5 &&
+    (frame.jj?.solid >= 5 || frame.jj?.woodPreferred) &&
     frame.jj.squares.filter((s) => s[0] < 0).length >= 23
   )
     return decodeJJ(frame)
   return decodeGeneric(frame)
+}
+
+// 明棋模型已为每个交点给出前两类概率。颜色、将帅和库存仍走统一的棋规检查。
+function decodeLayout(frame) {
+  const kinds = '.?KABNRCPkabnrcp',
+    cells = [],
+    evidence = [],
+    flags = []
+  if (frame.layout.length !== 90) throw Error('画面不完整')
+  const counts = {}
+  for (const [id] of frame.layout) counts[id] = (counts[id] || 0) + 1
+  let uncertain = 0
+  for (let i = 0; i < 90; i++) {
+    let [id, score, runner, next] = frame.layout[i]
+    // 数量异常只触发复核。新棋种须同时获得格内笔画、独立定位和单字模型的支持。
+    const excess = counts[id] > (stock[kinds[id]] ?? 1)
+    const conflict = 'rncpRNCP'.includes(kinds[id])
+    if (id > 1 && (score < 0.7 || excess || conflict) && frame.woodCheck?.[i]) {
+      const [glyph, match, lead, wood, , , lifted] = frame.woodCheck[i]
+      const letter = 'KABNRCPXkabnrcpx'[glyph]
+      const [x, y] = frame.points[i],
+        dx = frame.grid[2] / 8,
+        dy = frame.grid[3] / 9
+      const confirm = frame.glyphCheck?.find(
+        (b) =>
+          (b[1] > 0.68 ||
+            (b[1] > 0.32 && labels[b[0]] === letter && b[7] > 0.98)) &&
+          Math.abs(b[2] - x) < dx * 0.21 &&
+          Math.abs(b[3] - y) < dy * 0.21 &&
+          b[7] > 0.95,
+      )
+      if (
+        confirm &&
+        match >= 730 &&
+        lead > 180 &&
+        wood > 40 &&
+        // 库存正常时覆盖高分结果需要更严格的三重证据，不能只看某个模型。
+        !lifted &&
+        (score < 0.7 ||
+          (labels[confirm[0]] === letter &&
+            confirm[7] > 0.98 &&
+            (excess
+              ? match >= 785 && lead > 230
+              : match >= 845 &&
+                lead > 290 &&
+                wood >= 48 &&
+                confirm[1] >= 0.88))) &&
+        letter &&
+        letter.toUpperCase() === glyphs[confirm[6]] &&
+        red(kinds[id]) === red(letter) &&
+        kinds.includes(letter)
+      ) {
+        if (kinds[id] !== letter)
+          flags.push({
+            kind: '独立字形复核',
+            row: Math.floor(i / 9),
+            col: i % 9,
+            detected: kinds[id],
+            selected: letter,
+          })
+        const support = Math.min(confirm[7], match / 1000)
+        score = kinds[id] === letter ? Math.max(score, support) : support
+        id = kinds.indexOf(letter)
+      } else if (
+        conflict &&
+        letter &&
+        letter !== kinds[id] &&
+        red(letter) === red(kinds[id]) &&
+        match >= 745 &&
+        lead > 220 &&
+        wood > 38 &&
+        frame.glyphCheck?.some(
+          (b) =>
+            labels[b[0]] === letter &&
+            b[1] > 0.91 &&
+            glyphs[b[6]] === letter.toUpperCase() &&
+            b[7] > 0.78 &&
+            Math.abs(b[2] - x) < dx * 0.2 &&
+            Math.abs(b[3] - y) < dy * 0.2,
+        )
+      ) {
+        // 结算缩略图有时只剩微弱笔画。冲突不能当作稳定局面，更不能用于自动走棋。
+        throw Error(cellName(i) + '字形冲突，正在重新识别')
+      }
+    }
+    if (!kinds[id] || id === 1 || score < 0.31)
+      throw Error(cellName(i) + '暂时被挡住')
+    cells.push(kinds[id])
+    if (score < 0.62 || score - next < 0.2) {
+      flags.push({
+        kind: '交点复核',
+        col: i % 9,
+        row: Math.floor(i / 9),
+        first: kinds[id],
+        second: kinds[runner],
+      })
+      uncertain++
+    }
+    evidence.push(
+      id ? { quality: score, visual: score, matched: score > 0.78 } : null,
+    )
+  }
+  const [x, y, w, h] = frame.grid
+  const p = validateBoard(
+    frame,
+    cells,
+    evidence,
+    flags,
+    uncertain,
+    [x, y, w / 8, h / 9],
+    false,
+  )
+  p.layout = true
+  if (frame.skew > (frame.points?.length === 90 ? 0.075 : 0.046))
+    p.manualReview = true
+  return p
 }
 
 function decodeGeneric(frame) {

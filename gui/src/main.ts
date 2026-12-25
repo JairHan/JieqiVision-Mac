@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import App from './App.vue'
+import Studio from './studio/Studio.vue'
 
 // Import Vuetify
 import 'vuetify/styles'
@@ -60,7 +61,8 @@ const vuetify = createVuetify({
   },
 })
 
-const app = createApp(App)
+const classic = sessionStorage.getItem('jq-classic')==='1'
+const app = createApp(classic?App:Studio)
 
 // Initialize i18n
 app.use(i18n)
@@ -69,8 +71,14 @@ app.use(i18n)
 app.use(vuetify)
 
 // Initialize panel manager
-const panelManager = usePanelManager()
-panelManager.initialize()
+if (classic) {
+  usePanelManager().initialize()
+  const back=document.createElement('button')
+  back.textContent='返回双棋'
+  back.style.cssText='position:fixed;left:12px;bottom:10px;z-index:1990;padding:6px 12px;background:#086851;color:white;font-size:13px;border-radius:8px'
+  back.onclick=()=>{sessionStorage.removeItem('jq-classic'); location.reload()}
+  document.body.appendChild(back)
+}
 
 // Mount the app
 app.mount('#app')

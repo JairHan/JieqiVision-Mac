@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.1</string>
+	<string>2.1.2</string>
 	<key>CFBundleVersion</key>
-	<string>6</string>
+	<string>12</string>
 	<key>CSResourcesFileMapped</key>
 	<true/>
 	<key>LSMinimumSystemVersion</key>
@@ -29,7 +29,7 @@
 	<key>LSRequiresCarbon</key>
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>只有在你开启自动走棋后，才会向指定投屏窗口发送选子和落子点击。</string>
+	<string>仅在你开启自动走棋或自动续盘后，才会向已选的前台游戏窗口发送对应的点按。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

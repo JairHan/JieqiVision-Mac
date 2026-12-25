@@ -1,6 +1,6 @@
 <template>
   <div class="sidebar">
-    <VisionPanel v-if="!isHumanVsAiMode" @following="v=>following=v" />
+    <VisionPanel v-if="!isHumanVsAiMode" @following="following = $event" />
     <div class="pika-line" :class="{online:isEngineLoaded}" role="status">
       <span class="pika-led"></span><strong>皮卡鱼揭棋</strong>
       <span v-if="isEngineLoaded">{{isThinking || isPondering ? '思考中' : '已就绪'}}</span>
@@ -1775,102 +1775,9 @@
     }
   })
 
-  // Function to unload the current engine
-  const handleUnloadEngine = async () => {
-    if (isMatchMode.value) {
-      // In match mode, check JAI engine state
-      if (!jaiEngine?.isEngineLoaded?.value) {
-        alert(t('analysis.noEngineLoaded'))
-        return
-      }
-
-      try {
-        await jaiEngine.unloadEngine()
-        console.log('[DEBUG] AnalysisSidebar: JAI engine unloaded successfully')
-      } catch (error) {
-        console.error(
-          '[DEBUG] AnalysisSidebar: Failed to unload JAI engine:',
-          error
-        )
-        alert(t('errors.engineUnloadFailed'))
-      }
-    } else {
-      // In normal mode, check UCI engine state
-      if (!isEngineLoaded.value) {
-        alert(t('analysis.noEngineLoaded'))
-        return
-      }
-
-      try {
-        await unloadEngine()
-        console.log('[DEBUG] AnalysisSidebar: UCI engine unloaded successfully')
-      } catch (error) {
-        console.error(
-          '[DEBUG] AnalysisSidebar: Failed to unload UCI engine:',
-          error
-        )
-        alert(t('errors.engineUnloadFailed'))
-      }
-    }
-  }
-
   // Open the about dialog
   function openAboutDialog() {
     aboutDialogRef.value?.openDialog()
-  }
-
-  /* ---------- JAI Match Mode Functions ---------- */
-  const toggleMatchMode = async () => {
-    isMatchMode.value = !isMatchMode.value
-
-    // Save match mode state to configuration
-    try {
-      await configManager.updateMatchSettings({
-        isMatchMode: isMatchMode.value,
-      })
-      console.log(
-        '[DEBUG] AnalysisSidebar: Saved match mode state:',
-        isMatchMode.value
-      )
-    } catch (error) {
-      console.error('Failed to save match mode settings:', error)
-    }
-
-    // Set global match mode state for useChessGame to access
-    ;(window as any).__MATCH_MODE__ = isMatchMode.value
-
-    // Trigger custom event for engine state management
-    window.dispatchEvent(
-      new CustomEvent('match-mode-changed', {
-        detail: { isMatchMode: isMatchMode.value, isStartup: false },
-      })
-    )
-
-    if (isMatchMode.value) {
-      // Initialize JAI engine when entering match mode
-      // Use the same engine manager but different protocol
-      initializeJaiEngine()
-    } else {
-      // Clean up JAI engine when exiting match mode
-      cleanupJaiEngine()
-      ;(window as any).__MATCH_MODE__ = false
-    }
-  }
-
-  const initializeJaiEngine = () => {
-    // For now, use the same engine but with JAI protocol
-    // This can be expanded to support dedicated JAI engines
-    console.log('[DEBUG] Initializing JAI engine mode')
-    // JAI engine state is managed by the JAI engine composable
-  }
-
-  const cleanupJaiEngine = () => {
-    console.log('[DEBUG] Cleaning up JAI engine mode')
-    // Unload JAI engine if loaded
-    if (jaiEngine?.isEngineLoaded?.value) {
-      jaiEngine.unloadEngine()
-    }
-    showJaiOptionsDialog.value = false
   }
 
   // Human vs AI mode handlers
@@ -1932,26 +1839,6 @@
     if (isBlackAi.value) toggleBlackAi()
 
     console.log('[DEBUG] Human vs AI mode disabled')
-  }
-
-  const handleMatchButtonClick = () => {
-    if (isMatchRunning.value) {
-      stopMatch()
-    } else {
-      startMatch()
-    }
-  }
-
-  const startMatch = () => {
-    if (!jaiEngine?.isEngineLoaded?.value) return
-    console.log('[DEBUG] Starting JAI match')
-    jaiEngine.startMatch()
-  }
-
-  const stopMatch = () => {
-    if (!jaiEngine?.isMatchRunning?.value) return
-    console.log('[DEBUG] Stopping JAI match')
-    jaiEngine.stopMatch()
   }
 
   /* ---------- Comment Management Functions ---------- */

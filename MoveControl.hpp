@@ -43,7 +43,15 @@ static bool chessCoordinates(NSDictionary *frame,NSArray *fitted,NSString *uci,B
         int c=[uci characterAtIndex:offset]-'a';
         int r=9-([uci characterAtIndex:offset+1]-'0');
         if(flipped){c=8-c;r=9-r;}
-        return CGPointMake(rect.origin.x+(x+c*dx)*rect.size.width/width,rect.origin.y+(y+r*dy)*rect.size.height/height);
+        double u=x+c*dx,v=y+r*dy;
+        // 普通象棋的四角模型还能给出轻微透视下每一处交点。只信任本次复核的原生坐标。
+        if([frame[@"points"] count]==90){
+            NSArray *point=frame[@"points"][r*9+c];
+            double px=[point[0] doubleValue],py=[point[1] doubleValue];
+            if(!std::isfinite(px)||!std::isfinite(py)||fabs(px-u)>.36*dx||fabs(py-v)>.36*dy)return CGPointMake(NAN,NAN);
+            u=px;v=py;
+        }
+        return CGPointMake(rect.origin.x+u*rect.size.width/width,rect.origin.y+v*rect.size.height/height);
     };
     out={square(0),square(2)};
     return !CGPointEqualToPoint(out.source,out.destination)

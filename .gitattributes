@@ -3,3 +3,5 @@
 *.wav binary
 *.png binary
 res/source/** linguist-vendored
+res/standard/** linguist-vendored
+res/engines/** linguist-vendored -text

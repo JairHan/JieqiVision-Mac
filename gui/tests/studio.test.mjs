@@ -1,0 +1,388 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  initial,
+  readFen,
+  toFen,
+  validate,
+  moves,
+  legal,
+  parseMove,
+  hidden,
+  advance,
+  drawPiece,
+  pack,
+  hasMove,
+  inCheck,
+  opp,
+  estimatePool,
+} from '../src/studio/position.js'
+import { paths, Follower } from '../src/studio/continuity.js'
+import { createEngine, parseInfo } from '../src/studio/engine.js'
+import { lessons } from '../src/studio/lessons.js'
+import {
+  readText,
+  readDocument,
+  pgn,
+  stateOf,
+  promote,
+  prune,
+  documentFor,
+  recordMoves,
+} from '../src/studio/notation.js'
+
+const normal = () => initial('xiangqi')
+const view = (p, extra = {}) => ({
+  board: pack(p.cells),
+  cells: p.cells.slice(),
+  start: pack(p.cells) === pack(initial(p.variant).cells),
+  count: p.cells.filter((c) => c !== '.').length,
+  flipped: false,
+  uncertain: 0,
+  unseen: estimatePool(p.cells),
+  evidence: [],
+  ...extra,
+})
+const can = (p, m) => legal(p, ...parseMove(m))
+test('普通象棋开局前三层合法着法计数与标准引擎一致', () => {
+  function perft(p, depth) {
+    const list = moves(p)
+    return depth === 1
+      ? list.length
+      : list.reduce((n, m) => n + perft(advance(p, m), depth - 1), 0)
+  }
+  assert.deepEqual(
+    [1, 2, 3].map((d) => perft(normal(), d)),
+    [44, 1920, 79666],
+  )
+})
+test('士、相、暗子首步遵守各自棋规', () => {
+  const fen = '4k4/9/9/9/9/2B6/9/3A5/9/3K5 w - - 0 1'
+  for (const mode of ['xiangqi', 'jieqi']) {
+    const p = readFen(fen, mode)
+    assert.equal(can(p, 'c4e6'), mode === 'jieqi')
+    assert.equal(can(p, 'd2c3'), mode === 'jieqi')
+  }
+  assert(!can(initial(), 'd0c1'))
+  assert(can(initial(), 'd0e1'))
+  assert(!can(normal(), 'b0d1'))
+  assert(can(normal(), 'b2b9'))
+  assert(!can(normal(), 'b2b7'))
+  assert(!can(readFen('4k4/9/9/9/9/4R4/9/9/9/4K4 w - - 0 1'), 'e4d4'))
+})
+test('FEN 双格式、翻子扣池、暗吃未知与已知分开记账', () => {
+  const p = initial()
+  const a = advance(p, 'h2h9', 'N')
+  assert.equal(a.pool.N, 1)
+  assert.equal(a.pool.n, 2)
+  const b = advance(p, 'h2h9', 'N', 'r')
+  assert.equal(b.pool.r, 1)
+  assert.equal(b.captured.r, 1)
+  assert.equal(toFen(readFen(toFen(b))), toFen(b))
+  assert.equal(
+    toFen(readFen(pack(p.cells) + ' A2B2N2R2C2P5a2b2n2r2c2p5 w - - 0 1')),
+    toFen(p),
+  )
+  assert.throws(() => advance(p, 'h2h9', 'r'))
+  assert.throws(() => readFen('4k4/9/9/9 w'))
+  assert.equal(validate(normal()), '')
+})
+test('同一落点上的吃与回吃仅改变三格，仍能恢复双方着法', () => {
+  const p = readFen('4k4/9/9/9/9/3p5/3r5/9/3C5/3NK4 w - - 0 1', 'jieqi')
+  // 在两个交点间设置炮架，同时避免将帅照面。
+  p.cells[67] = 'P'
+  p.cells[66] = 'P'
+  const a = advance(p, 'd1d3'),
+    b = advance(a, 'd4d3')
+  assert.equal(b.cells.filter((c, i) => c !== p.cells[i]).length, 3)
+  assert.deepEqual(
+    paths(p, b.cells)[0].map((s) => s.uci),
+    ['d1d3', 'd4d3'],
+  )
+})
+test('从两手画面无法推断暗子身份时不捏造翻子，也不多扣暗池', () => {
+  const p = readFen(
+    'x1x1k1xxx/4c1B2/1xa4x1/2xn4x/6N2/R8/2Nn5/5P2P/3K5/1PXX1XX2 b - - 0 1',
+    'jieqi',
+  )
+  const a = advance(p, 'a9a4', 'p')
+  const b = advance(a, 'c3a4')
+  const [route] = paths(p, b.cells)
+  assert(route[0].unknown)
+  assert.equal(route[0].after, null)
+  assert.equal(route[1].after.pool.p, p.pool.p)
+  const doc = documentFor(p)
+  recordMoves(doc, route, 'link')
+  assert.equal(doc.nodes.length, 2)
+  assert.equal(doc.nodes[1].pair.uci, 'a9a4')
+  assert.throws(() => pgn(doc))
+})
+test('已知轮次的快速双方着法、未知轮次歧义、投屏回执匹配', () => {
+  const p = initial(),
+    a = advance(p, 'h2h6', 'B'),
+    b = advance(a, 'i6i5', 'p')
+  assert.deepEqual(
+    paths(p, b.cells)[0].map((t) => t.uci + t.reveal),
+    ['h2h6B', 'i6i5p'],
+  )
+  assert.equal(paths(p, b.cells, { unknownTurn: true }).length, 2)
+  assert.equal(paths(p, b.cells, { expected: 'b2b6' }).length, 0)
+  assert.equal(paths(p, b.cells, { expected: 'h2h6' }).length, 1)
+  assert.equal(paths(p, view(a).cells)[0][0].after.pool.B, 1)
+})
+test('连线忽略单帧漏子与缓存重复，随后自动接回', () => {
+  const f = new Follower(),
+    p = normal(),
+    a = advance(p, 'h2e2'),
+    b = advance(a, 'h9g7')
+  f.anchor(p, view(p), true, 10)
+  const missing = view(p)
+  missing.cells[64] = '.'
+  missing.board = pack(missing.cells)
+  assert.equal(f.observe(missing, { time: 20, sequence: 1 }).kind, 'wait')
+  assert.equal(f.observe(missing, { time: 6000, sequence: 2 }).kind, 'wait')
+  assert.equal(f.observe(view(p), { time: 6100, sequence: 3 }).kind, 'same')
+  for (let t = 6200; t < 7800; t += 220)
+    assert.equal(
+      f.observe(view(b, { uncertain: 1 }), { time: t, sequence: 4 }).kind,
+      'wait',
+    )
+  assert.equal(f.observe(view(b), { time: 8000, sequence: 6 }).kind, 'move')
+  assert.equal(toFen(f.current.p), toFen(b))
+})
+test('中间只有选中高亮，随后的清晰帧可验证多步连续路径', () => {
+  const f = new Follower(),
+    p = normal(),
+    a = advance(p, 'h2e2'),
+    b = advance(a, 'h9g7'),
+    c = advance(b, 'h0g2')
+  f.anchor(p, view(p), true, 0)
+  assert.equal(
+    f.observe(view(a, { lifted: true, uncertain: 1 }), { time: 10 }).kind,
+    'wait',
+  )
+  f.observe(view(c), { time: 80 })
+  const x = f.observe(view(c), { time: 240 })
+  assert.deepEqual(
+    x.steps.map((s) => s.uci),
+    ['h2e2', 'h9g7', 'h0g2'],
+  )
+  assert.equal(x.kind, 'move')
+})
+test('长距离车滑动只校正同向落点', () => {
+  const p = normal(),
+    f = new Follower()
+  f.anchor(p, view(p))
+  const mid = view(advance(p, 'a0a1')),
+    end = view(advance(p, 'a0a2'))
+  f.observe(mid, { time: 100 })
+  f.observe(mid, { time: 220 })
+  f.observe(end, { time: 280 })
+  assert.equal(f.observe(end, { time: 490 }).kind, 'finishSlide')
+  assert.equal(f.current.p.turn, 'black')
+})
+test('普通棋谱主线、变着、批注在 JSON 与三种 PGN 中往返', () => {
+  const d = readText('1. C2.5 H8+7 2. H2+3 (2. H8+7! {另一马}) R9=8')
+  const last = toFen(stateOf(d))
+  for (const format of ['ICCS', 'WXF', 'Chinese']) {
+    const copy = readText(pgn(d, format))
+    assert.equal(toFen(stateOf(copy)), last)
+    assert.equal(copy.nodes.length, d.nodes.length)
+    assert.equal(copy.nodes[4].comment, '另一马')
+  }
+  promote(d, 4)
+  const copy = readDocument(JSON.parse(JSON.stringify(d)))
+  assert.equal(copy.nodes[2].children[0], 4)
+  prune(copy, 3)
+  assert.equal(copy.nodes.length, 4)
+  assert.equal(copy.cursor, 2)
+})
+test('揭棋棋谱保留翻子和吃暗信息', () => {
+  const d = readText('1. h2-h9Nr', 'jieqi')
+  assert.equal(toFen(stateOf(readText(pgn(d)))), toFen(stateOf(d)))
+  assert.throws(() => readText('1. h2-h9', 'jieqi'))
+})
+test('全部内置练习只存在一个一步将死解', () => {
+  for (const [type, list] of Object.entries(lessons))
+    for (const [board, answer] of list) {
+      const p = readFen(board + ' w - - 0 1', type)
+      assert.equal(validate(p), '')
+      const wins = moves(p).filter((m) => {
+        const q = advance(p, m)
+        return inCheck(q) && !hasMove(q)
+      })
+      assert.deepEqual(wins, [answer])
+    }
+})
+test('评分始终从红方视角显示', () => {
+  assert.equal(parseInfo('info depth 7 score cp 54 pv b2e2', 'black').cp, -54)
+  assert.equal(
+    parseInfo('info depth 7 score mate -3 pv b2e2', 'black').label,
+    '红胜 M3',
+  )
+})
+test('引擎查询被新查询取代，停算回执与过期进程不能写回', async () => {
+  const log = []
+  const engine = createEngine(
+    async (op, msg) => {
+      log.push({ op, ...msg })
+    },
+    { threads: 2, hash: 64 },
+  )
+  const frame = (id, text) => engine.receive({ id, text })
+  const boot = (id) => {
+    frame(id, 'uciok')
+    frame(id, 'readyok')
+  }
+  try {
+    const first = engine.search(normal(), { ms: 500 })
+    const sid = log[0].session
+    boot(sid)
+    const second = engine.search(advance(normal(), 'h2e2'))
+    assert.equal(await first, null)
+    assert.equal(log.filter((d) => d.text?.startsWith('go')).length, 1)
+    frame(sid, 'bestmove h2e2')
+    assert.equal(log.filter((d) => d.text?.startsWith('go')).length, 2)
+    engine.wake('jieqi')
+    const next = engine.search(initial())
+    assert.equal(await second, null)
+    const sid2 = log.filter((x) => x.op === 'start').at(-1).session
+    boot(sid2)
+    frame(sid, 'bestmove b0c2')
+    assert.equal(engine.ui.best, '')
+    frame(sid2, 'bestmove h0g2')
+    assert.equal((await next).move, 'h0g2')
+  } finally {
+    engine.close()
+  }
+})
+test('两种棋规下随机快走的落点、轮次和还原路径一致', () => {
+  let seed = 918
+  const rand = () =>
+    (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296
+  for (const mode of ['xiangqi', 'jieqi'])
+    for (let n = 0; n < 8; n++) {
+      let p = initial(mode),
+        last
+      for (let round = 0; round < 40; round++) {
+        const options = moves(p)
+        if (!options.length) break
+        const m = options[Math.floor(rand() * options.length)]
+        const [a] = parseMove(m)
+        const reveal = hidden(p.cells[a]) ? drawPiece(p.pool, p.turn, rand) : ''
+        const after = advance(p, m, reveal)
+        if (last) {
+          const [route] = paths(last.p, after.cells, { expected: last.m })
+          assert.deepEqual(
+            route.map((t) => t.uci),
+            [last.m, m],
+          )
+          assert.equal(route[1].after.turn, opp(p.turn))
+        }
+        last = { p, m }
+        p = after
+      }
+    }
+})
+
+test('开局第一帧已走一手时，还原正确轮次而不要求手工指定', () => {
+  const start = initial(),
+    p = advance(start, 'h2h6', 'N')
+  const f = new Follower()
+  f.observe(view(p), { time: 20, sequence: 1 })
+  const result = f.observe(view(p), { time: 240, sequence: 2 })
+  assert.equal(result.kind, 'start')
+  assert.equal(result.openingStep.uci, 'h2h6')
+  assert(result.known)
+  assert.equal(result.p.turn, 'black')
+  assert.equal(toFen(result.p), toFen(p))
+})
+test('棋局结束原地揭子时保留最后的实战局面', () => {
+  const f = new Follower()
+  f.anchor(initial(), view(initial()))
+  assert.equal(f.observe(view(normal())).kind, 'covered')
+  assert.equal(pack(f.current.p.cells), pack(initial().cells))
+})
+test('长中断需要候选后的独立合法应手才能重新锚定，不能虚构丢失的着法', () => {
+  const p = normal(),
+    f = new Follower()
+  const a = advance(advance(advance(p, 'h2e2'), 'h9g7'), 'h0g2')
+  const b = advance(a, 'i9h9')
+  f.anchor(p, view(p))
+  for (const t of [0, 430, 960])
+    assert.equal(f.observe(view(a), { time: t, sequence: t }).kind, 'wait')
+  assert.equal(f.current.p, p)
+  f.observe(view(b), { time: 1370, sequence: 6 })
+  const result = f.observe(view(b), { time: 1540, sequence: 7 })
+  assert.equal(result.kind, 'rejoin')
+  assert.equal(result.steps.length, 1)
+  assert(result.soft)
+  assert.equal(result.steps[0].uci, 'i9h9')
+  assert.equal(pack(f.current.p.cells), pack(b.cells))
+})
+test('计算中进程退出后仅在新进程继续尚未过期的任务', async () => {
+  const log = []
+  const engine = createEngine(
+    async (op, msg) => {
+      log.push({ op, ...msg })
+    },
+    { threads: 1, hash: 16 },
+  )
+  try {
+    const response = engine.search(normal(), { ms: 500 })
+    const first = log[0].session
+    for (const text of ['uciok', 'readyok']) engine.receive({ id: first, text })
+    engine.receive({ id: first, exited: true })
+    await new Promise((done) => setTimeout(done, 460))
+    const id = log.filter((e) => e.op === 'start').at(-1).session
+    assert.notEqual(id, first)
+    for (const text of ['uciok', 'readyok']) engine.receive({ id, text })
+    engine.receive({ id: first, text: 'bestmove h2h9' })
+    engine.receive({ id, text: 'bestmove h2e2' })
+    assert.equal((await response).move, 'h2e2')
+    assert.equal(engine.ui.restarts, 1)
+  } finally {
+    engine.close()
+  }
+})
+
+test('中途接入缺少轮次时先保留两条解释，下一手明确后补齐且不重复', () => {
+  let p = normal()
+  for (const m of ['h2e2', 'h9g7', 'h0g2', 'i9h9']) p = advance(p, m)
+  const f = new Follower()
+  f.anchor(p, view(p), false, 0)
+  const q = advance(advance(p, 'b0c2'), 'b9c7'),
+    r = advance(q, 'a0b0')
+  assert.equal(f.observe(view(q), { time: 100 }).kind, 'wait')
+  assert.equal(f.observe(view(q), { time: 400 }).kind, 'wait')
+  assert.equal(f.current.p, p)
+  f.observe(view(r), { time: 700 })
+  const final = f.observe(view(r), { time: 910 })
+  assert.deepEqual(
+    final.steps.map((m) => m.uci),
+    ['b0c2', 'b9c7', 'a0b0'],
+  )
+  assert.equal(f.observe(view(r), { time: 1050 }).kind, 'same')
+})
+test('生成普通象棋引擎着法集只接受符合规则的本地走法', async () => {
+  const emitted = []
+  const api = createEngine(
+    async (op, packet) => {
+      emitted.push({ op, ...packet })
+    },
+    { threads: 1, hash: 16 },
+  )
+  try {
+    const waiting = api.search(normal(), {
+      ms: 300,
+      only: ['h2e2', 'a0a9', 'b0b4', 'h2h9', 'x', 'bad'],
+    })
+    const id = emitted[0].session
+    for (const text of ['uciok', 'readyok']) api.receive({ id, text })
+    assert.equal(emitted.at(-1).text, 'go movetime 300 searchmoves h2e2 h2h9')
+    api.receive({ id, text: 'bestmove h2e2' })
+    assert.equal((await waiting).move, 'h2e2')
+  } finally {
+    api.close()
+  }
+})

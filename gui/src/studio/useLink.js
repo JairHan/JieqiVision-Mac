@@ -1,0 +1,850 @@
+import {
+  reactive,
+  shallowRef,
+  toRef,
+  computed,
+  watch,
+  onMounted,
+  onUnmounted,
+} from 'vue'
+import { native } from '../native'
+import { decode } from '../vision.js'
+import { useSeries } from './useSeries.js'
+import { useWindowPlay } from '../useWindowPlay.js'
+import {
+  toFen,
+  pack,
+  validate,
+  moves,
+  team,
+  modeTitle,
+  initial,
+} from './position.js'
+import { documentFor, recordMoves, append, prune } from './notation.js'
+import { Follower, observed } from './continuity.js'
+import { loadValue, saveValue } from './library.js'
+
+export function useLink({
+  result: gameResult,
+  s,
+  prefs,
+  pos,
+  variant,
+  engine,
+  notify,
+  safe,
+  quiesce,
+  archive,
+  newDocument,
+  refresh,
+  stopSearch,
+  persist,
+  runSearch,
+}) {
+  const ui = reactive({
+    mode: '',
+    route: 'mouse',
+    device: '',
+    session: null,
+    paused: false,
+    label: '',
+    known: false,
+    estimated: false,
+    locked: false,
+    message: '',
+    phase: 'off',
+    detail: '',
+    cost: 0,
+    count: 0,
+    repairs: 0,
+    bridged: 0,
+    stable: 0,
+    seen: 0,
+    pending: null,
+    unclear: 0,
+    method: '',
+    lastMove: '',
+    samples: { enabled: true, count: 0, used: 0 },
+    lastSample: null,
+    events: [],
+    crop: '',
+    region: null,
+    profiles: loadValue('profiles', []),
+    currentProfile: '',
+    lastGrid: null,
+    latestSeq: 0,
+    blockedSeq: null,
+    preferredTurn: '',
+    manual: false,
+    orientation: 'auto',
+  })
+  const follower = new Follower()
+  const state = shallowRef(null),
+    e = engine.ui
+  const turn = computed(() => (ui.known ? pos.value.turn : ''))
+  const game = {
+    sideToMove: computed(() => pos.value.turn),
+    validationStatus: computed(() => validate(pos.value) || '正常'),
+    generateFen: () => toFen(pos.value),
+    getAllLegalMovesForCurrentPosition: () => moves(pos.value),
+  }
+  const run = computed(
+    () =>
+      e.phase === 'ready' || e.phase === 'thinking' || e.phase === 'stopping',
+  )
+  const engineView = {
+    isEngineLoaded: run,
+    bestMove: toRef(e, 'best'),
+    analysisBaseFen: toRef(e, 'fen'),
+    isThinking: computed(() => e.phase === 'thinking'),
+    isStopping: computed(() => e.phase === 'stopping'),
+    isPondering: computed(() => false),
+  }
+  const actionable = computed(
+    () =>
+      ui.locked &&
+      ui.known &&
+      !ui.estimated &&
+      !gameResult.value &&
+      ui.mode === 'live' &&
+      !ui.paused &&
+      !ui.manual &&
+      ui.phase === 'locked' &&
+      !ui.pending &&
+      !s.modal,
+  )
+  const control = useWindowPlay({
+    native,
+    record: event,
+    game,
+    engine: engineView,
+    mode: toRef(ui, 'mode'),
+    turn,
+    state,
+    paused: toRef(ui, 'paused'),
+    auto: toRef(prefs, 'auto'),
+    warn: computed(() => !actionable.value),
+    preview: toRef(ui, 'crop'),
+    analyse: () => refresh(true),
+    sameFrame: () =>
+      actionable.value && state.value?.board === pack(pos.value.cells),
+    gap: () => prefs.gap,
+    stable: actionable,
+    route: () => ui.route,
+    device: () => ui.device,
+  })
+  const series = useSeries({
+    s,
+    ui,
+    control,
+    variant,
+    gameResult,
+    notify,
+    event,
+    pauseForDialog,
+    resumeDialog,
+  })
+  watch(gameResult, (outcome) => {
+    if (outcome && ui.mode === 'live' && ui.locked)
+      control.hold('本局已结束，自动走棋等待新局', true)
+  })
+  let recheck = 0,
+    round = 0,
+    waitStart = 0,
+    lastSaved = '',
+    dialogWasPaused = false
+  function event(msg) {
+    const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    if (ui.events[0]?.msg !== msg) ui.events.unshift({ time, msg })
+    ui.events = ui.events.slice(0, 20)
+  }
+  function clearWait() {
+    clearTimeout(recheck)
+    recheck = 0
+    round = 0
+    waitStart = 0
+  }
+  function locked(vision, soft) {
+    ui.locked = true
+    ui.pending = null
+    ui.unclear = 0
+    ui.phase = soft || vision.manualReview ? 'soft' : 'locked'
+    ui.stable = performance.now()
+    ui.count = vision.count
+    ui.message = !ui.known
+      ? '请确认行棋方，或等待下一步'
+      : soft
+        ? '盘面已同步，复核中'
+        : '跟随中'
+    if (ui.estimated)
+      ui.message = '已接入新局 · 暂按' + team(pos.value.turn) + '先走'
+    if (ui.mode === 'image' && !ui.estimated)
+      ui.message = soft ? '已识别，请核对图中棋子' : '图片已识别'
+    ui.manual = !!vision.manualReview || soft
+    ui.detail = vision.review || ''
+    clearWait()
+  }
+  function sample(frame, v, reason, details) {
+    if (!frame.sampleID || ui.mode !== 'live' || ui.paused || ui.crop) return
+    const board = v?.board || '',
+      previous = state.value?.board || ''
+    const signature = board || previous + '-' + (details[0] || reason)
+    ui.lastSample = {
+      id: frame.sampleID,
+      board,
+      previous,
+      signature,
+      details,
+      reason,
+    }
+    if (
+      ui.samples.enabled &&
+      !ui.samples.full &&
+      lastSaved !== reason + signature
+    ) {
+      native('sample', ui.lastSample)
+        .then((ok) => {
+          if (ok) lastSaved = reason + signature
+        })
+        .catch(() => {})
+    }
+  }
+  function pending(message, frame, v = null, kind = 'wait') {
+    const now = performance.now()
+    if (!waitStart) waitStart = now
+    const delay = now - waitStart
+    ui.phase = kind === 'covered' ? 'covered' : 'settling'
+    ui.unclear++
+    ui.detail = message
+    if (kind === 'covered') {
+      control.hold('结算中，自动走棋等待下一局', true)
+      stopSearch(false)
+      clearWait()
+      ui.message = '结算中，等待下一局'
+      return
+    }
+    if (delay < 700 && ui.mode === 'live') {
+      ui.message = state.value ? '同步中' : '正在定位棋盘'
+    } else {
+      ui.message = state.value ? '保留上个局面 · 自动复核中' : '正在复核棋盘'
+      if (delay > 2200 && control.armed.value)
+        control.hold('暂缓点击，棋盘稳定后继续')
+    }
+    if (kind === 'unresolved' && v && !v.uncertain) {
+      ui.pending = v
+      ui.message = '当前画面与棋谱不连续'
+      ui.detail = '正在重新校对。若已切换对局，可从当前盘面重新接入。'
+    } else ui.pending = null
+    if (ui.mode === 'image') {
+      ui.message = message
+      return
+    }
+    // 与画面刷新分开计时，静止也可重新取帧。长时间遮挡只低频检查，用户停止或换窗立即撤销。
+    if (round >= 5 && !ui.pending) {
+      ui.message = state.value
+        ? gameResult.value
+          ? '正在检测下一关'
+          : '已保留局面，画面变化后继续'
+        : '请放大或框选完整棋盘'
+      return
+    }
+    if (!recheck && round < 5) {
+      const session = ui.session
+      recheck = setTimeout(() => {
+        recheck = 0
+        if (
+          ui.mode !== 'live' ||
+          ui.paused ||
+          session !== ui.session ||
+          ui.crop
+        )
+          return
+        round++
+        // 结算弹窗或换关动画会遮住网格，不能因此丢掉与游戏绑定的续盘方案。
+        if (
+          round >= 3 &&
+          ui.region &&
+          ui.currentProfile &&
+          !v &&
+          !series.state.armed &&
+          !series.state.plan &&
+          !gameResult.value
+        ) {
+          ui.region = null
+          ui.currentProfile = ''
+          event('已保存的棋盘位置不匹配，自动重新定位')
+          native('region', { rect: [] }).catch(() => {})
+        } else native('retry').catch(() => {})
+      }, [450, 650, 1100, 1600, 2800][round])
+    }
+  }
+  function applyVision(v, outcome) {
+    const prior = state.value,
+      soft = outcome.soft
+    if (outcome.kind === 'start') {
+      if (prior) archive()
+      if (prior || series.state.triggered) series.nextBoard()
+      // 换局清空棋谱与旧落子授权，但保留本次连线中用户打开的两个开关。
+      if (prior && variant.value === outcome.p.variant && !outcome.softRejoin)
+        control.beginRound(outcome.estimated || !outcome.known)
+      else control.off()
+      state.value = v
+      ui.estimated = !!outcome.estimated
+      ui.known = outcome.known || ui.estimated
+      if (prior || outcome.puzzle) {
+        ui.bridged = 0
+        ui.repairs = 0
+        ui.lastMove = ''
+        ui.lastSample = null
+        lastSaved = ''
+        event(
+          outcome.puzzle
+            ? '已识别新残局，开始独立棋谱'
+            : '已识别下一局，开始独立棋谱',
+        )
+      }
+      ui.preferredTurn = ''
+      const p = outcome.p
+      const title =
+        (ui.label || modeTitle(p.variant)) +
+        ' · ' +
+        new Date().toLocaleString('zh-CN', {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      const doc = documentFor(
+        outcome.openingStep ? initial(p.variant) : p,
+        title,
+      )
+      if (outcome.openingStep) recordMoves(doc, [outcome.openingStep], 'link')
+      const switchReader = variant.value !== p.variant
+      newDocument(
+        doc,
+        ui.orientation === 'auto' ? v.flipped : ui.orientation === 'black',
+        false,
+      )
+      if (switchReader) syncReader()
+      locked(v, soft)
+      event(
+        '已同步 ' +
+          v.count +
+          ' 枚棋子，' +
+          (v.flipped ? '黑方在下' : '红方在下'),
+      )
+      refresh()
+    } else if (outcome.kind === 'move') {
+      const { steps, position, first } = outcome
+      if (!ui.known || ui.estimated) {
+        ui.estimated = false
+        if (first !== pos.value.turn) delete s.doc.nodes[s.doc.cursor].score
+        s.doc.nodes[s.doc.cursor].fen = toFen({ ...pos.value, turn: first })
+        ui.known = true
+      }
+      control.changed(steps, prior, v)
+      if (steps.length > 1) ui.bridged += steps.length - 1
+      recordMoves(s.doc, steps, 'link')
+      state.value = v
+      if (v.flipped !== prior.flipped && ui.orientation === 'auto')
+        s.flipped = v.flipped
+      locked(v, soft)
+      ui.lastMove = s.doc.nodes[s.doc.cursor].label
+      const label =
+        steps.length > 1 ? '已补齐 ' + steps.length + ' 步' : '已同步'
+      event(label + ' · ' + steps.map((x) => x.uci).join(' → '))
+      if (steps.length > 1) ui.message = label
+      refresh()
+    } else if (outcome.kind === 'rejoin') {
+      control.off('已接回分析，需重新核对后开启自动走棋')
+      append(s.doc, {
+        label: '断流后接回',
+        fen: toFen(outcome.before),
+        source: 'gap',
+        comment: '这一段缺少完整画面，未推测丢失的着法。',
+      })
+      recordMoves(s.doc, outcome.steps, 'link')
+      state.value = v
+      ui.estimated = false
+      ui.known = true
+      ui.repairs++
+      locked(v, true)
+      event('后续合法着法已验证，保留缺步标记并恢复分析')
+      refresh()
+    } else if (outcome.kind === 'finishSlide') {
+      control.off('走子动画已校正，请确认后重新开启')
+      const n = s.doc.nodes[s.doc.cursor]
+      if (n.parent >= 0 && n.source === 'link' && !n.children.length) {
+        prune(s.doc, s.doc.cursor)
+        recordMoves(s.doc, outcome.steps, 'link')
+      } else
+        append(s.doc, {
+          fen: toFen(outcome.position),
+          label: '落点校正',
+          source: 'repair',
+        })
+      state.value = v
+      ui.repairs++
+      locked(v, true)
+      event('已校正滑动中的落点')
+      refresh()
+    } else if (outcome.kind === 'repair') {
+      control.off('已修正识别，请核对后再开启')
+      state.value = v
+      append(s.doc, {
+        label: outcome.message,
+        source: 'repair',
+        fen: toFen(outcome.position),
+      })
+      locked(v, true)
+      ui.repairs++
+      event('根据多帧证据' + outcome.message)
+      refresh()
+    } else if (outcome.kind === 'orientation') {
+      control.off('棋盘方向改变')
+      state.value = v
+      if (ui.orientation === 'auto') s.flipped = v.flipped
+      locked(v, soft)
+      event('棋盘方向已更新')
+    } else if (outcome.kind === 'same') {
+      const resume = ui.phase !== 'locked' && ui.phase !== 'soft'
+      if (!soft && (state.value?.uncertain || state.value?.manualReview))
+        state.value = v
+      locked(v, soft)
+      // 原局面复原不清空评分或不断打断搜索。
+      if (resume && ui.known && !e.best && e.phase === 'ready' && !e.pv.length)
+        runSearch()
+    }
+  }
+  function onFrame(frame) {
+    if (
+      !ui.mode ||
+      ui.paused ||
+      ui.crop ||
+      (frame.session != null && frame.session !== ui.session)
+    )
+      return
+    // 发生断流后，旧缓存的超时重算不能解除失联状态，必须等到新的物理采样序号。
+    if (
+      ui.blockedSeq !== null &&
+      frame.sequence != null &&
+      frame.sequence <= ui.blockedSeq
+    )
+      return
+    ui.latestSeq = frame.sequence || 0
+    ui.blockedSeq = null
+    ui.seen++
+    if (!frame.cached) ui.cost = frame.cost || 0
+    if (frame.grid && frame.source) {
+      const [x, y, w, h] = frame.grid,
+        [ox, oy, sw, sh] = frame.source
+      ui.lastGrid = [(x + ox) / sw, (y + oy) / sh, w / sw, h / sh]
+    }
+    let v
+    try {
+      v = decode(frame)
+    } catch (err) {
+      const m = err.message || '等待下一帧'
+      follower.miss(m, performance.now(), frame.covered)
+      sample(frame, null, '动画或遮挡', [m])
+      pending(m, frame, null, frame.covered ? 'covered' : 'wait')
+      return
+    }
+    ui.method = v.layout ? '整盘分类' : v.jj ? '木纹逐格' : '通用检测'
+    const result = follower.observe(v, {
+      variant: variant.value,
+      sequence: frame.sequence,
+      photo: ui.mode === 'image',
+      preferredTurn: ui.preferredTurn,
+      expected: control.expectedMove(),
+      finished: !!gameResult.value || series.state.triggered,
+      nextSide: v.flipped ? 'black' : 'red',
+      presetSide: series.configuredSide(v.flipped ? 'black' : 'red'),
+    })
+    const reason =
+      result.kind === 'move' && result.steps.length > 1
+        ? '连续走子'
+        : v.flags?.length
+          ? '模型冲突或补检'
+          : v.uncertain
+            ? '待核对'
+            : result.kind === 'unresolved'
+              ? '多格变化'
+              : '稳定局面'
+    if (result.kind !== 'wait' || v.uncertain || v.flags?.length)
+      sample(frame, v, reason, v.flags || [])
+    if (['wait', 'unresolved', 'covered'].includes(result.kind)) {
+      pending(result.message, frame, v, result.kind)
+      return
+    }
+    applyVision(v, result)
+  }
+  function resetState() {
+    if (s.modal === 'series') {
+      s.modal = ''
+      series.state.draft = null
+      series.state.shot = null
+    }
+    clearWait()
+    follower.reset()
+    state.value = null
+    ui.pending = null
+    ui.estimated = false
+    ui.known = false
+    ui.locked = false
+    ui.manual = true
+    ui.latestSeq = 0
+    ui.blockedSeq = null
+    ui.lastSample = null
+    ui.detail = ''
+    ui.preferredTurn = ''
+    ui.lastGrid = null
+    ui.crop = ''
+    ui.count = 0
+    ui.method = ''
+    lastSaved = ''
+  }
+  function onStatus(info) {
+    if (info.state === 'warning') {
+      if (!ui.mode) {
+        notify(info.message, true)
+        return
+      }
+      control.off('投屏不可用')
+      clearWait()
+      ui.phase = 'lost'
+      ui.blockedSeq = ui.latestSeq
+      ui.message = info.message
+      ui.detail = ''
+      event(info.message)
+      stopSearch(false)
+      return
+    }
+    if (info.state === 'off' && !ui.mode) {
+      ui.session = info.session
+      return
+    }
+    if (ui.mode && state.value) archive()
+    if (info.state !== 'off' && !ui.mode) {
+      persist()
+      archive()
+    }
+    control.off()
+    quiesce()
+    resetState()
+    ui.route = 'mouse'
+    ui.device = ''
+    series.stop()
+    ui.mode = info.state === 'off' ? '' : info.state
+    ui.session = info.session
+    ui.label = info.label || ''
+    ui.paused = false
+    ui.message = info.message || ''
+    ui.region = null
+    ui.currentProfile = ''
+    ui.phase = ui.mode ? 'searching' : 'off'
+    ui.orientation = 'auto'
+    if (ui.mode) {
+      s.tab = 'link'
+      s.modal = ''
+      s.showTools = false
+      ui.bridged = 0
+      ui.repairs = 0
+      ui.seen = 0
+      ui.events = []
+      event('接入' + (ui.label || '图片'))
+      const name =
+        ui.mode === 'live' &&
+        loadValue('profile:' + ui.label + ':' + variant.value, '')
+      const preset = name && ui.profiles.find((p) => p.name === name)
+      if (preset) useProfile(preset)
+    }
+  }
+  function selectTurn(color) {
+    ui.preferredTurn = color
+    if (!state.value) return
+    if (control.armed.value && control.expectedMove())
+      return notify('正在等待上一手回读，请先停止自动走棋再校正')
+    if (
+      control.armed.value &&
+      ui.known &&
+      !ui.estimated &&
+      pos.value.turn === color
+    )
+      return
+    const next = { ...pos.value, turn: color }
+    const err = validate(next)
+    if (err) return notify(err, true)
+    if (pos.value.turn !== color) {
+      if (s.doc.cursor === 0 && !s.doc.nodes[0].children.length) {
+        s.doc.nodes[0].fen = toFen(next)
+        delete s.doc.nodes[0].score
+      } else
+        append(s.doc, { fen: toFen(next), label: '校正轮次', source: 'edit' })
+    }
+    if (control.armed.value) control.confirmTurn()
+    else control.off()
+    ui.estimated = false
+    ui.known = true
+    follower.anchor(next, state.value, true)
+    ui.message = '已选' + team(color) + '走棋'
+    event(ui.message)
+    refresh()
+  }
+  function replacePosition(p) {
+    if (state.value) follower.anchor(p, state.value, ui.known)
+    control.off()
+  }
+  function accept() {
+    const v = ui.pending
+    if (!v || v.uncertain || v.lifted) return
+    safe(async () => {
+      const next = observed(v, variant.value)
+      follower.anchor(next.p, v, next.known)
+      applyVision(v, { kind: 'start', ...next, soft: true, softRejoin: true })
+      ui.preferredTurn = ''
+      event('已重新接入画面，原棋谱已保留')
+    })
+  }
+
+  function reader() {
+    return (
+      {
+        auto: variant.value === 'xiangqi' ? 3 : 0,
+        wood: 2,
+        general: 1,
+        board: 3,
+      }[prefs.reader] ?? 0
+    )
+  }
+  function syncReader() {
+    return safe(() => native('reader', { skin: reader(), hz: +prefs.hz || 12 }))
+  }
+  function action(op) {
+    s.showTools = false
+    return safe(async () => {
+      if (['pick', 'photo', 'clip'].includes(op)) {
+        if (s.editing || s.pending || s.review || s.training)
+          return notify('请先完成编辑、翻子或复盘')
+        control.off()
+        await syncReader()
+      }
+      await native(op)
+    })
+  }
+  function stop() {
+    if (!ui.mode) return
+    control.off()
+    onStatus({ state: 'off', session: ui.session })
+    native('end').catch(() => {})
+  }
+  async function pause() {
+    if (ui.mode !== 'live') return
+    clearWait()
+    control.off()
+    ui.paused = !ui.paused
+    ui.phase = ui.paused ? 'paused' : 'searching'
+    ui.message = ui.paused ? '已暂停跟随' : '正在重新同步'
+    if (ui.paused) stopSearch(false)
+    await safe(() => native('pause', { value: ui.paused }))
+  }
+  function pauseForDialog() {
+    dialogWasPaused = ui.paused
+    clearWait()
+    control.off()
+    ui.paused = true
+    return native('pause', { value: true })
+  }
+  function resumeDialog() {
+    ui.crop = ''
+    if (!ui.mode) return
+    ui.paused = dialogWasPaused
+    ui.phase = ui.paused ? 'paused' : 'searching'
+    safe(() => native('pause', { value: ui.paused }))
+  }
+  async function crop() {
+    try {
+      await pauseForDialog()
+      ui.crop = await native('preview')
+      s.modal = 'crop'
+    } catch {
+      resumeDialog()
+      notify('请先让棋盘在窗口中完整显示', true)
+    }
+  }
+  function applyCrop(rect = []) {
+    clearWait()
+    control.off()
+    ui.crop = ''
+    s.modal = ''
+    ui.paused = false
+    ui.pending = null
+    ui.region = rect.length ? [...rect] : null
+    ui.phase = 'searching'
+    ui.message = '正在按新范围复核'
+    // 原来的可靠局面仍是锚点。重框选不应平白丢失棋谱、行棋方和剩余子池。
+    if (state.value)
+      follower.anchor(pos.value, state.value, ui.known && !ui.estimated)
+    if (!rect.length) {
+      if (ui.currentProfile)
+        saveValue('profile:' + ui.label + ':' + variant.value, '')
+      ui.currentProfile = ''
+    }
+    return safe(() => native('region', { rect }))
+  }
+  function clearAnchor() {
+    series.stop()
+    control.off()
+    if (state.value) archive()
+    resetState()
+    ui.paused = false
+    ui.phase = 'searching'
+    ui.message = '正在从当前局面接入'
+    safe(() => native('region', { rect: ui.region || [] }))
+  }
+  async function switchVariant(type) {
+    // 同一个已授权的投屏可以切换游戏。切换棋规时先截断旧帧，保留当前窗口授权。
+    if (!ui.mode || type === variant.value) return
+    const session = ui.session
+    ui.paused = true
+    control.off('棋种切换，请重新确认走棋方')
+    await safe(() => native('pause', { value: true }))
+    if (ui.session !== session || !ui.mode) return
+    if (state.value) archive()
+    const rect = ui.region
+    resetState()
+    s.tab = 'link'
+    newDocument(documentFor(initial(type)), false, false)
+    ui.currentProfile = ''
+    ui.orientation = 'auto'
+    ui.message = '正在按' + modeTitle(type) + '重新识别'
+    await syncReader()
+    if (ui.session === session && ui.mode) await applyCrop(rect || [])
+  }
+  function selectReader(r) {
+    if (series.state.armed) series.stop('识别方式已更改，请重新开启续盘')
+    prefs.reader = r
+    control.off()
+    if (ui.mode) {
+      clearWait()
+      ui.phase = 'searching'
+      ui.message = '正在切换识别方式'
+    }
+    syncReader()
+  }
+  function saveProfile(name) {
+    const key = name.trim().slice(0, 36)
+    if (!key) return notify('请输入方案名')
+    const rect = ui.region || ui.lastGrid
+    if (!rect) return notify('定位棋盘后才能保存方案')
+    if (
+      rect.some((n) => !Number.isFinite(n) || n < 0) ||
+      rect[0] + rect[2] > 1 ||
+      rect[1] + rect[3] > 1
+    )
+      return notify('请重新对齐棋盘边界')
+    const item = {
+      name: key,
+      reader: prefs.reader,
+      hz: prefs.hz,
+      variant: variant.value,
+      rect: [...rect],
+      orientation: ui.orientation,
+    }
+    ui.profiles = [item, ...ui.profiles.filter((p) => p.name !== key)]
+    saveValue('profiles', ui.profiles)
+    ui.currentProfile = key
+    if (ui.mode === 'live')
+      saveValue('profile:' + ui.label + ':' + variant.value, key)
+    notify('已保存棋盘范围和识别设置')
+  }
+  async function useProfile(item) {
+    if (!item) return
+    if (variant.value !== item.variant)
+      return notify('请先选择' + modeTitle(item.variant))
+    ui.currentProfile = item.name
+    ui.orientation = item.orientation || 'auto'
+    prefs.reader = item.reader
+    prefs.hz = item.hz
+    if (ui.orientation !== 'auto') s.flipped = ui.orientation === 'black'
+    control.off()
+    const session = ui.session
+    await syncReader()
+    if (ui.mode && ui.session === session) {
+      if (ui.mode === 'live')
+        saveValue('profile:' + ui.label + ':' + variant.value, item.name)
+      await applyCrop(item.rect)
+    }
+  }
+  function removeProfile() {
+    ui.profiles = ui.profiles.filter((p) => p.name !== ui.currentProfile)
+    saveValue('profiles', ui.profiles)
+    ui.currentProfile = ''
+    saveValue('profile:' + ui.label + ':' + variant.value, '')
+  }
+  function samples(enabled) {
+    return safe(async () => {
+      ui.samples = await native('samples', { enabled })
+    })
+  }
+  function mark() {
+    if (!ui.lastSample) return
+    safe(async () => {
+      const ok = await native('sample', {
+        ...JSON.parse(JSON.stringify(ui.lastSample)),
+        manual: true,
+      })
+      notify(ok ? '已在本机保留本帧错例' : '暂时无法保存，请等画面更新', !ok)
+    })
+  }
+  onMounted(() => {
+    window.onScanBoxes = onFrame
+    window.onScanStatus = onStatus
+    window.onSampleStatus = (value) => (ui.samples = value)
+    window.onStreamLag = (id) => {
+      if (id !== ui.session || ui.paused) return
+      ui.phase = 'lost'
+      ui.blockedSeq = ui.latestSeq
+      ui.message = '共享流暂时中断，正在尝试恢复'
+      event(ui.message)
+      control.off()
+      stopSearch(false)
+    }
+    samples()
+  })
+  onUnmounted(() => {
+    clearWait()
+    if (ui.mode) native('end').catch(() => {})
+    delete window.onScanBoxes
+    delete window.onScanStatus
+    delete window.onSampleStatus
+    delete window.onStreamLag
+  })
+  return {
+    ui,
+    control,
+    series,
+    state,
+    actionable,
+    syncReader,
+    switchVariant,
+    action,
+    stop,
+    pause,
+    crop,
+    applyCrop,
+    clearAnchor,
+    selectReader,
+    selectTurn,
+    accept,
+    replacePosition,
+    pauseForDialog,
+    resumeDialog,
+    saveProfile,
+    useProfile,
+    removeProfile,
+    samples,
+    mark,
+    event,
+  }
+}

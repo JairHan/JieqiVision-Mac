@@ -20,7 +20,7 @@ export interface EngineLine {
 export function useUciEngine(generateFen: () => string, gameState: any) {
   const { t } = useI18n()
   const { useNewFenFormat, validationTimeout } = useInterfaceSettings()
-  const { playSoundLoop, stopSoundLoop } = useSoundEffects()
+  const { stopSoundLoop } = useSoundEffects()
   const { convertFenFormat } = gameState
   const engineOutput = ref<EngineLine[]>([])
   const isEngineLoaded = ref(false)

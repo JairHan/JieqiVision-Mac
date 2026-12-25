@@ -12,6 +12,9 @@
 /res/source/src/PikaJieQi
 /res/source/src/.depend*
 /res/source/src/*.o
+/res/standard/src/pikafish
+/res/standard/src/.depend*
+/res/standard/src/*.o
 *.gcda
 *.gcno
 *.profraw

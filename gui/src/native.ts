@@ -1,4 +1,4 @@
-// 只转发本应用内置皮卡鱼的 UCI 消息，界面无需获取外部文件路径。
+// 仅转发应用约定的消息。引擎由原生层白名单选择，界面无需提供可执行文件路径。
 const host = window as any
 export const native = (op: string, data: any = {}) =>
   host.webkit.messageHandlers.native.postMessage({ op, ...data })
