@@ -10,6 +10,18 @@ runs the tests and optionally creates a standalone package.
 .PARAMETER Package
 Create the standalone vendor\dist\studio\QiMou application directory.
 
+.PARAMETER Installer
+Create a ready-to-distribute Windows setup.exe installer with Inno Setup.
+Implies -Package. The compiler is downloaded to vendor\toolchain and verified
+against its pinned SHA-256 on first use; set JIEQI_ISCC to use another ISCC.exe.
+
+.PARAMETER InstallerOutput
+Output directory for setup.exe. Defaults to vendor\dist\installer. Relative
+paths are resolved from the repository root.
+
+.PARAMETER RefreshDeps
+Run pip install and npm ci even when the dependency manifests have not changed.
+
 .PARAMETER Clean
 Remove compiled outputs and previous packages before building. Downloaded assets,
 virtual environments and node_modules are kept.
@@ -27,11 +39,14 @@ Package output directory. Relative paths are resolved from the repository root.
 [CmdletBinding()]
 param(
     [switch]$Package,
+    [switch]$Installer,
     [switch]$Clean,
     [switch]$SkipTests,
+    [switch]$RefreshDeps,
     [ValidateRange(0, 64)]
     [int]$Jobs = 0,
-    [string]$DistPath = 'vendor\dist\studio'
+    [string]$DistPath = 'vendor\dist\studio',
+    [string]$InstallerOutput = 'vendor\dist\installer'
 )
 
 Set-StrictMode -Version 2.0
@@ -50,6 +65,10 @@ $NodeArchive = "vendor\node-v$NodeVersion-win-x64.zip"
 $NodeFolder = "vendor\toolchain\node-v$NodeVersion-win-x64"
 $NpmSha256 = '585f95094ee5cb2788ee11d90f2a518a7c9ef6e083fa141d0b63ca3383675a20'
 $NpmUrl = 'https://registry.npmjs.org/npm/-/npm-11.6.2.tgz'
+$InnoVersion = '7.1.1'
+$InnoSha256 = '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0'
+$InnoInstallerRelative = "vendor\toolchain\innosetup\innosetup-$InnoVersion-x64.exe"
+$InnoUrl = "https://github.com/jrsoftware/issrc/releases/download/is-$($InnoVersion.Replace('.', '_'))/innosetup-$InnoVersion-x64.exe"
 
 $script:StartedAt = Get-Date
 $script:LogPath = $null
@@ -61,6 +80,9 @@ $script:CurlExe = $null
 $script:TarExe = $null
 $script:NodeExe = $null
 $script:NpmCli = $null
+$script:ArtifactPath = $null
+$script:InstallerPath = $null
+$script:InstallerSha256 = $null
 
 function Write-Stage {
     param([Parameter(Mandatory = $true)][string]$Title)
@@ -245,6 +267,30 @@ function Expand-TarIfNeeded {
     }
 }
 
+function Resolve-InnoSetup {
+    if ($env:JIEQI_ISCC) {
+        if (!(Test-Path -LiteralPath $env:JIEQI_ISCC -PathType Leaf)) {
+            throw ("JIEQI_ISCC does not point to an ISCC.exe file: {0}" -f $env:JIEQI_ISCC)
+        }
+        return (Resolve-Path -LiteralPath $env:JIEQI_ISCC).Path
+    }
+    $vendorCompiler = Join-Path $Vendor 'toolchain\innosetup\app\ISCC.exe'
+    if (Test-Path -LiteralPath $vendorCompiler -PathType Leaf) {
+        return $vendorCompiler
+    }
+    Get-VerifiedAsset -Path $InnoInstallerRelative -Sha256 $InnoSha256 -Url $InnoUrl
+    $setup = Join-Path $Root $InnoInstallerRelative
+    $appDir = Join-Path $Vendor 'toolchain\innosetup\app'
+    Invoke-Native -FilePath $setup -ArgumentList @(
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+        '/CURRENTUSER', '/NOICONS', ("/DIR={0}" -f $appDir)
+    ) -Activity ("Install Inno Setup {0} compiler" -f $InnoVersion) -Hint 'Check network access or set JIEQI_ISCC to an existing ISCC.exe.'
+    if (!(Test-Path -LiteralPath $vendorCompiler -PathType Leaf)) {
+        throw ("Inno Setup {0} was installed but ISCC.exe was not found at {1}." -f $InnoVersion, $vendorCompiler)
+    }
+    return $vendorCompiler
+}
+
 function Test-Python314 {
     param([string]$Exe)
     if (!$Exe -or !(Test-Path -LiteralPath $Exe -PathType Leaf)) { return $false }
@@ -378,6 +424,7 @@ function Remove-BuildOutputs {
         'vendor\www',
         'vendor\engines',
         'vendor\dist\studio\QiMou',
+        'vendor\dist\installer',
         'vendor\pack',
         'vendor\QiMou.spec',
         'vendor\PikaJieQi.exe',
@@ -441,6 +488,15 @@ function Write-BuildResult {
     if ($script:StageTimings.Count -gt 0) {
         $lines += ('stages=' + ($script:StageTimings -join '; '))
     }
+    if ($script:ArtifactPath) {
+        $lines += ('artifact=' + $script:ArtifactPath)
+    }
+    if ($script:InstallerPath) {
+        $lines += ('installer=' + $script:InstallerPath)
+        if ($script:InstallerSha256) {
+            $lines += ('installer_sha256=' + $script:InstallerSha256)
+        }
+    }
     Set-Content -LiteralPath (Join-Path $LogDir 'last-build.txt') -Value $lines -Encoding UTF8
 }
 
@@ -499,6 +555,8 @@ try {
         'windows\build_engines.py',
         'windows\test_windows.py',
         'windows\package.ps1',
+        'windows\installer.iss',
+        'res\icon.ico',
         'windows\app.py'
     )
     foreach ($file in $requiredFiles) {
@@ -597,13 +655,32 @@ try {
     Write-Stage 'Install Python and web dependencies'
     $python = Initialize-PythonEnvironment -BasePython $basePython
     $requirements = Join-Path $Root 'windows\requirements.txt'
-    Invoke-Native -FilePath $python -ArgumentList @('-m', 'pip', 'install', '--disable-pip-version-check', '--retries', '3', '--timeout', '60', '-r', $requirements) -Activity 'Install pinned Python dependencies' -Hint 'Check network access and the pip index configuration.'
+    $requirementsHash = (Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash
+    $pythonStamp = Join-Path $Vendor '.python-deps.sha256'
+    $reusePython = !$RefreshDeps -and (Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $pythonStamp) -and ((Get-Content -LiteralPath $pythonStamp -Raw).Trim() -eq $requirementsHash)
+    if ($reusePython) {
+        Write-Host 'Python dependencies unchanged; reusing vendor\venv.'
+    } else {
+        Invoke-Native -FilePath $python -ArgumentList @('-m', 'pip', 'install', '--disable-pip-version-check', '--retries', '3', '--timeout', '60', '-r', $requirements) -Activity 'Install pinned Python dependencies' -Hint 'Check network access and the pip index configuration.'
+        Set-Content -LiteralPath $pythonStamp -Value $requirementsHash -Encoding ASCII
+    }
 
-    Push-Location -LiteralPath (Join-Path $Root 'gui')
-    try {
-        Invoke-Native -FilePath $script:NodeExe -ArgumentList @($script:NpmCli, 'ci', '--no-audit', '--no-fund') -Activity 'Install pinned web dependencies (npm ci)' -Hint 'Check network access, proxy settings and the npm registry.'
-    } finally {
-        Pop-Location
+    $packageJson = Join-Path $Root 'gui\package.json'
+    $packageLock = Join-Path $Root 'gui\package-lock.json'
+    $npmHash = (Get-FileHash -LiteralPath $packageJson -Algorithm SHA256).Hash + ':' + (Get-FileHash -LiteralPath $packageLock -Algorithm SHA256).Hash
+    $nodeStamp = Join-Path $Vendor '.node-deps.sha256'
+    $vite = Join-Path $Root 'gui\node_modules\vite\bin\vite.js'
+    $reuseNode = !$RefreshDeps -and (Test-Path -LiteralPath $vite) -and (Test-Path -LiteralPath $nodeStamp) -and ((Get-Content -LiteralPath $nodeStamp -Raw).Trim() -eq $npmHash)
+    if ($reuseNode) {
+        Write-Host 'Web dependencies unchanged; reusing gui\node_modules.'
+    } else {
+        Push-Location -LiteralPath (Join-Path $Root 'gui')
+        try {
+            Invoke-Native -FilePath $script:NodeExe -ArgumentList @($script:NpmCli, 'ci', '--no-audit', '--no-fund') -Activity 'Install pinned web dependencies (npm ci)' -Hint 'Check network access, proxy settings and the npm registry.'
+        } finally {
+            Pop-Location
+        }
+        Set-Content -LiteralPath $nodeStamp -Value $npmHash -Encoding ASCII
     }
 
     Write-Stage 'Build Windows host and capture reader'
@@ -613,7 +690,6 @@ try {
     Invoke-Native -FilePath $python -ArgumentList @('-X', 'utf8', (Join-Path $Root 'windows\build_engines.py')) -Activity 'Build engines and unpack pinned Windows releases' -Hint 'The failing engine log is in vendor\<Engine>.log.'
 
     Write-Stage 'Build Studio web interface'
-    $vite = Join-Path $Root 'gui\node_modules\vite\bin\vite.js'
     $www = Join-Path $Root 'vendor\www'
     Push-Location -LiteralPath (Join-Path $Root 'gui')
     try {
@@ -643,6 +719,11 @@ try {
     }
 
     $artifactPath = $null
+    $installerPath = $null
+    if ($Installer -and !$Package) {
+        $Package = $true
+        Write-Host 'Installer requested; building the standalone package too.'
+    }
     if ($Package) {
         Write-Stage 'Create standalone Windows package'
         if ([System.IO.Path]::IsPathRooted($DistPath)) {
@@ -658,6 +739,42 @@ try {
         if (!(Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
             throw ("Packaging completed without producing {0}." -f $artifactPath)
         }
+        $script:ArtifactPath = $artifactPath
+    }
+    if ($Installer) {
+        Write-Stage 'Create Windows installer (setup.exe)'
+        $iscc = Resolve-InnoSetup
+        $appVersion = [string]((Get-Content -LiteralPath (Join-Path $Root 'gui\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version)
+        if ($appVersion -notmatch '^\d+\.\d+\.\d+') {
+            throw ("gui\package.json has an invalid installer version: {0}" -f $appVersion)
+        }
+        if ([System.IO.Path]::IsPathRooted($InstallerOutput)) {
+            $installerDir = [System.IO.Path]::GetFullPath($InstallerOutput)
+        } else {
+            $installerDir = [System.IO.Path]::GetFullPath((Join-Path $Root $InstallerOutput))
+        }
+        if (!(Test-Path -LiteralPath $installerDir)) {
+            New-Item -ItemType Directory -Path $installerDir -Force | Out-Null
+        }
+        $isccArgs = [string[]]@(
+            ("/DMyAppVersion={0}" -f $appVersion),
+            ("/DMySourceDir={0}" -f (Join-Path $distFull 'QiMou')),
+            ("/DMyOutputDir={0}" -f $installerDir),
+            ("/DMyIconFile={0}" -f (Join-Path $Root 'res\icon.ico')),
+            (Join-Path $Root 'windows\installer.iss')
+        )
+        Invoke-Native -FilePath $iscc -ArgumentList $isccArgs -Activity ("Compile QiMou {0} setup.exe with Inno Setup" -f $appVersion) -Hint 'Inspect the ISCC output above for the installer script line that failed.'
+        $installerPath = Join-Path $installerDir ("QiMou-Setup-{0}-win64.exe" -f $appVersion)
+        if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+            throw ("Installer compilation completed without producing {0}." -f $installerPath)
+        }
+        $script:InstallerPath = $installerPath
+        $script:InstallerSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $checksumPath = "$installerPath.sha256"
+        Set-Content -LiteralPath $checksumPath -Value ("{0}  {1}" -f $script:InstallerSha256, (Split-Path -Leaf $installerPath)) -Encoding ASCII
+        Write-Host ("Windows installer: {0} ({1:N1} MiB)" -f $installerPath, ((Get-Item -LiteralPath $installerPath).Length / 1MB))
+        Write-Host ("Installer SHA-256: {0}" -f $script:InstallerSha256)
+        Write-Host ("Checksum file: {0}" -f $checksumPath)
     }
 
     $elapsed = (Get-Date) - $script:StartedAt
@@ -670,7 +787,7 @@ try {
         Write-Host ("Keep the entire folder next to {0}; run QiMou.exe from there." -f 'QiMou.exe')
     } else {
         Write-Host ("Source build ready. Launch it with: {0}" -f (Join-Path $Root 'start-windows.cmd'))
-        Write-Host 'Use -Package to also create a standalone application directory.'
+        Write-Host 'Use -Package to create a standalone application directory, or -Installer to also create setup.exe.'
     }
     Write-BuildResult -Status 'succeeded' -Message 'Build completed.' -ExitCode 0
     Write-Host ("Build log: {0}" -f $script:LogPath)

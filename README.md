@@ -118,7 +118,8 @@ open 棋眸.app
 
 Windows 版由 WebView2 承载 Studio 双棋界面，用 Win32 采集单个窗口。七个引擎中，皮卡鱼正式版及 AB JChess 使用校验后的上游 Windows 发布包，其他五个从源码编译。五个 ONNX 模型在本地用 CPU 推理。需要 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 运行库。
 
-- **运行打包版**　解压整个文件夹，双击 `QiMou.exe`。保留旁边的 `_internal` 目录。Release 中的 arm64 安装包仅供 Mac 使用。
+- **安装版（推荐发行）**　运行 `QiMou-Setup-<版本>-win64.exe`。默认按当前用户安装，无需管理员权限；也可在安装界面选择为所有用户安装。安装程序会创建开始菜单快捷方式和可选桌面快捷方式，安装完成后可直接启动；卸载入口在 Windows“应用”设置或开始菜单中。卸载不会删除 `%LOCALAPPDATA%\JieqiVision` 下的棋谱、设置和识别样本。
+- **运行便携版**　解压整个文件夹，双击 `QiMou.exe`。保留旁边的 `_internal` 目录。Release 中的 arm64 安装包仅供 Mac 使用。
 - **准备编译环境**　需要 Windows 10 / 11 x64、Python 3.14 x64（含 `py` 启动器或已加入 `PATH` 的 `python.exe`），以及 Visual Studio 2022 或更新版本的「使用 C++ 的桌面开发」工作负载和 Windows SDK。构建脚本会在 `vendor\toolchain` 下准备固定版本的 Node.js，并在需要时下载 npm。如需指定其他 Node.js 22.12+，可设置环境变量 `JIEQI_NODE` 指向 `node.exe`。
 - **一键编译**　双击仓库根目录的 `build-windows.cmd`。脚本会先检查环境，再校验并补齐模型和引擎资源、安装依赖、编译宿主与采集 DLL、编译引擎、构建前端并运行测试。首次构建需要联网，之后复用 `vendor` 中的缓存。构建成功后双击 `start-windows.cmd` 启动源码版。
 - **打包独立版**　在仓库根目录打开 PowerShell 并执行下列命令。`-Package` 会在 `vendor/dist/studio/QiMou` 生成可独立运行的目录，打包版无需安装 Python、Node.js 或编译工具。
@@ -129,10 +130,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Pac
 
 也可用 `build-windows.cmd -Package` 构建。大文件下载会显示进度条并支持断点续传；中断后重新运行同一命令即可续传。若原始下载源无法访问或传输过慢，脚本会对 GitHub Raw / GitHub Release / Hugging Face 资源回退到公共镜像，下载内容仍必须通过固定 SHA-256 校验。网络访问 GitHub 很慢时，可在同一终端先执行 `$env:JIEQI_PREFER_MIRRORS='1'`，然后运行构建脚本优先使用镜像；成功校验后缓存的文件会被后续构建直接复用。日志和最近一次构建结果位于 `vendor/logs`。
 
+- **制作安装包**　运行下面的命令生成可分发的 `setup.exe`（自动包含便携版，无需先单独执行 `-Package`）。输出为 `vendor\dist\installer\QiMou-Setup-<版本>-win64.exe` 和同名 `.sha256` 文件。首次打包会下载并校验 Inno Setup 7.1.1 编译器到 `vendor\toolchain\innosetup`；也可通过 `JIEQI_ISCC` 指定已安装的 `ISCC.exe`。安装脚本源码在 [`windows/installer.iss`](windows/installer.iss)。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Installer
+```
+
+未变更依赖清单时，构建脚本会跳过重复的 `pip install` 和 `npm ci`，使用 `-RefreshDeps` 可强制重装。公开分发用的安装包目前未做代码签名（需要自备代码签名证书），Windows SmartScreen 可能显示“未知发布者”；建议对外发布前签名，并提供 `.sha256` 校验文件。
+
 | 参数 | 用途 |
 | --- | --- |
 | `-SkipTests` | 跳过测试和打包版的 WebView2 渲染检查 |
-| `-Clean` | 清理当前项目的编译产物和默认输出目录下的棋眸打包文件，保留下载缓存和虚拟环境 |
+| `-Package` | 生成 `vendor\dist\studio\QiMou` 免安装便携版 |
+| `-Installer` | 同时生成便携版和 `vendor\dist\installer` 安装包；包含 `-Package` 的效果 |
+| `-InstallerOutput DIR` | 指定 `setup.exe` 输出目录，默认 `vendor\dist\installer` |
+| `-RefreshDeps` | 忽略依赖清单缓存，强制重新运行 `pip install` 和 `npm ci` |
+| `-Clean` | 清理当前项目的编译产物、默认便携包和默认安装包，保留下载缓存和虚拟环境 |
 | `-Jobs N` | 指定并行编译数；`0`（默认）自动使用本机全部逻辑处理器，最多 64 个任务 |
 | `-DistPath DIR` | 指定打包输出目录 |
 
