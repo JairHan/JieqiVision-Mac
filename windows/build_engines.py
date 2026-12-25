@@ -6,7 +6,7 @@ vendor = root / "vendor"
 out = vendor / "engines"
 src = root / "res/engines"
 compiler = vendor / "llvm-mingw-20250613-ucrt-x86_64/bin/clang++.exe"
-jobs = max(1, int(os.environ.get("JIEQI_BUILD_JOBS", "6")))
+jobs = max(1, min(64, int(os.environ.get("JIEQI_BUILD_JOBS", str(os.cpu_count() or 1)))))
 out.mkdir(exist_ok=True)
 
 def build(name, folder, files, options):

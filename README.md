@@ -131,7 +131,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -Pac
 | --- | --- |
 | `-SkipTests` | 跳过测试和打包版的 WebView2 渲染检查 |
 | `-Clean` | 清理当前项目的编译产物和默认输出目录下的棋眸打包文件，保留下载缓存和虚拟环境 |
-| `-Jobs N` | 指定并行编译数，默认按 CPU 自动使用 1 至 8 个任务 |
+| `-Jobs N` | 指定并行编译数；`0`（默认）自动使用本机全部逻辑处理器，最多 64 个任务 |
 | `-DistPath DIR` | 指定打包输出目录 |
 
 ### Windows 使用说明

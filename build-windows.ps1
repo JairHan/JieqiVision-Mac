@@ -19,7 +19,7 @@ Skip the Python and Node.js tests. With -Package, also skip the packaged WebView
 rendering check.
 
 .PARAMETER Jobs
-Parallel compile jobs. 0 selects up to 8 jobs automatically.
+Parallel compile jobs. 0 uses all logical processors automatically (up to 64).
 
 .PARAMETER DistPath
 Package output directory. Relative paths are resolved from the repository root.
@@ -478,7 +478,7 @@ try {
     }
 
     if ($Jobs -eq 0) {
-        $Jobs = [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount))
+        $Jobs = [Math]::Min(64, [Math]::Max(1, [Environment]::ProcessorCount))
     }
     $env:JIEQI_BUILD_JOBS = [string]$Jobs
 
