@@ -42,7 +42,6 @@ def check(host):
         })()"""))
 
     def set_switch(label, expected, prop):
-        w.run_js("document.querySelector('.analysis-tools').open = true")
         w.run_js(f"""(() => {{
           const label = [...document.querySelectorAll('label.switch')]
             .find(el => el.innerText.includes('{label}'))
@@ -72,7 +71,6 @@ def check(host):
         assert host.engine.proc is None and not sent
         w.run_js("window.onStudyAction(5)")
         wait(lambda: bool(host.moves.best) and not state()["running"])
-        w.run_js("document.querySelector('.analysis-tools').open = true")
         wait(lambda: state()["count"] == "尚无缓存")
         assert w.evaluate_js("""(() => {
           const label = [...document.querySelectorAll('label.switch')]
@@ -148,7 +146,6 @@ def check(host):
         # 新版启动时引擎待命，刷新后需再次主动请求分析才会查本地库。
         w.run_js("window.onStudyAction(5)")
         wait(lambda: state()["hit"] and not state()["running"])
-        w.run_js("document.querySelector('.analysis-tools').open = true")
         wait(lambda: state()["count"] == "已保存 2 个局面")
         persisted = state()
         assert persisted["hit"] and persisted["button"] == "重新分析", persisted

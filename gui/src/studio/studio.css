@@ -1530,11 +1530,13 @@ body:has(.studio) {
   border-bottom: 1px solid var(--line);
   padding-bottom: 13px;
 }
-.studio .analysis-tools summary {
+.studio .capture-list > h3,
+.studio .analysis-tools > h3 {
+  margin: 0;
   color: var(--muted);
   font-size: 13px;
 }
-.studio .analysis-tools summary + div {
+.studio .analysis-tools > h3 + div {
   margin-top: 11px;
 }
 .studio .summary + .actions {
@@ -1596,20 +1598,19 @@ body:has(.studio) {
 }
 .studio .capture-list button {
   cursor: pointer;
-  color: var(--ink);
 }
-.studio .capture-list button.unknown {
-  border-style: dashed;
-  border-color: var(--accent);
-  color: var(--accent);
+.studio .capture-list .red {
+  color: var(--red);
+}
+.studio .capture-list .black {
+  color: var(--ink);
 }
 .studio .capture-list button:hover {
   background: var(--tint);
-  border-color: var(--accent);
+  border-color: currentColor;
 }
-.studio .capture-list span.black,
-.studio .capture-list button.black:not(.unknown) {
-  color: var(--ink);
+.studio .capture-list .unknown {
+  border: 1px dashed currentColor;
 }
 
 .studio .switch input {

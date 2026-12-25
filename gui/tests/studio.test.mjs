@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { CaptureTray } from '../src/studio/captureTray.js'
 import {
   initial,
   readFen,
@@ -202,22 +202,43 @@ test('确认被吃暗子身份后同步更新暗池、吃子记录和后续局�
   assert.equal(reset.nodes[1].fen, toFen(unknown))
   assert.equal(reset.nodes[2].fen, toFen(nextAfter))
 })
-test('连线识别模块已注入被吃暗子确认回调，缺失时也不会中断识别', () => {
-  const studio = readFileSync(
-    new URL('../src/studio/useStudio.js', import.meta.url),
-    'utf8',
-  )
-  const linkCall = studio.match(/const link = useLink\(\{([\s\S]*?)\n\s*\}\)/)
-  assert(linkCall)
-  assert.match(linkCall[1], /\breviewCapture,/)
-  const link = readFileSync(
-    new URL('../src/studio/useLink.js', import.meta.url),
-    'utf8',
-  )
-  assert.match(
-    link,
-    /typeof reviewCapture === 'function' && reviewCapture\(id\)/,
-  )
+test('下方吃子栏延迟更新，两帧确认暗吃，仅扣一次；对方吃我方暗子保持未知', () => {
+  for (const flipped of [false, true]) {
+    const tray = new CaptureTray()
+    const p = initial('jieqi')
+    const doc = documentFor(p)
+    const empty = Array(16).fill(0)
+    tray.observe(doc, 0, 'start', p.cells, flipped, empty)
+    const after = advance(p, 'b2b9', 'C')
+    recordMoves(doc, [{ uci: 'b2b9', reveal: 'C', taken: 'x', after }], 'link')
+    const observe = (counts, kind = 'same') =>
+      tray.observe(doc, 0, kind, after.cells, flipped, counts)
+    observe(empty, 'move')
+    const counts = [...empty]
+    counts[12] = 1
+    observe(counts)
+    assert.equal(doc.nodes[1].capture, '')
+    observe(counts)
+    observe(counts)
+    assert.equal(doc.nodes[1].capture, flipped ? '' : 'r')
+    assert.equal(stateOf(doc).pool.r, flipped ? 2 : 1)
+  }
+})
+test('黑方在下时识别红暗子，换局后不回填旧记录', () => {
+  const tray = new CaptureTray()
+  const p = { ...initial('jieqi'), turn: 'black' }
+  const doc = documentFor(p)
+  const counts = Array(16).fill(0)
+  tray.observe(doc, 0, 'start', p.cells, true, counts)
+  const after = advance(p, 'b7b0', 'c')
+  recordMoves(doc, [{ uci: 'b7b0', reveal: 'c', taken: 'X', after }], 'link')
+  const next = [...counts]
+  next[6] = 1
+  tray.observe(doc, 0, 'move', after.cells, true, next)
+  assert.equal(tray.observe(doc, 1, 'same', after.cells, true, next), 'P')
+  assert.equal(stateOf(doc).pool.P, 4)
+  tray.observe(doc, 1, 'start', p.cells, true, counts)
+  assert.equal(tray.observe(doc, 1, 'same', after.cells, true, next), undefined)
 })
 test('已知轮次的快速双方着法、未知轮次歧义、投屏回执匹配', () => {
   const p = initial(),

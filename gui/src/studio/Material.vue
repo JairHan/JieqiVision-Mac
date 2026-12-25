@@ -29,7 +29,7 @@ const captured = computed(() => {
         id: i,
         c: face,
         editable,
-        unknown: hidden(n.taken) && !n.capture,
+        unknown: hidden(face),
         title:
           n.label +
           ' · ' +
@@ -98,8 +98,8 @@ const label = (c) =>
     >
       含身份未公开的吃子，暗池数量可能多于盘上暗子。
     </p>
-    <details v-if="captured.length" class="capture-list">
-      <summary>吃子记录 · {{ captured.length }} 枚</summary>
+    <section v-if="captured.length" class="capture-list">
+      <h3>吃子记录 · {{ captured.length }} 枚</h3>
       <div>
         <template v-for="r in captured" :key="r.id">
           <button
@@ -111,11 +111,15 @@ const label = (c) =>
           >
             {{ names[r.c] }}
           </button>
-          <span v-else :class="side(r.c)" :title="r.title">{{
-            names[r.c]
-          }}</span>
+          <span
+            v-else
+            :class="[side(r.c), { unknown: r.unknown }]"
+            :title="r.title"
+          >
+            {{ names[r.c] }}
+          </span>
         </template>
       </div>
-    </details>
+    </section>
   </section>
 </template>

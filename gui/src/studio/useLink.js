@@ -19,9 +19,10 @@ import {
   team,
   modeTitle,
   initial,
-  hidden,
+  names,
 } from './position.js'
 import { documentFor, recordMoves, append, prune } from './notation.js'
+import { CaptureTray } from './captureTray.js'
 import { Follower, observed } from './continuity.js'
 import { loadValue, saveValue } from './library.js'
 
@@ -41,7 +42,6 @@ export function useLink({
   stopSearch,
   persist,
   runSearch,
-  reviewCapture,
 }) {
   const ui = reactive({
     mode: '',
@@ -359,9 +359,7 @@ export function useLink({
       }
       control.changed(steps, prior, v)
       if (steps.length > 1) ui.bridged += steps.length - 1
-      const before = s.doc.cursor
       recordMoves(s.doc, steps, 'link')
-      reviewCaptures(before)
       state.value = v
       if (v.flipped !== prior.flipped && ui.orientation === 'auto')
         s.flipped = v.flipped
@@ -374,7 +372,6 @@ export function useLink({
       refresh()
     } else if (outcome.kind === 'rejoin') {
       control.hold('断流后已接回，正在复核棋盘', false, true)
-      const before = s.doc.cursor
       append(s.doc, {
         label: '断流后接回',
         fen: toFen(outcome.before),
@@ -382,7 +379,6 @@ export function useLink({
         comment: '这一段缺少完整画面，未推测丢失的着法。',
       })
       recordMoves(s.doc, outcome.steps, 'link')
-      reviewCaptures(before)
       state.value = v
       ui.estimated = false
       ui.known = true
@@ -443,26 +439,7 @@ export function useLink({
         runSearch()
     }
   }
-  function reviewCaptures(before) {
-    if (variant.value !== 'jieqi' || s.ai !== 'off') return
-    // 只追问这次新识别到的暗吃；更早的未知暗子可以在吃子记录里点击补录。
-    for (
-      let id = s.doc.cursor;
-      id >= 0 && id !== before;
-      id = s.doc.nodes[id].parent
-    ) {
-      const node = s.doc.nodes[id]
-      if (
-        !node ||
-        node.pair ||
-        !node.move ||
-        node.capture ||
-        !hidden(node.taken)
-      )
-        continue
-      if (typeof reviewCapture === 'function' && reviewCapture(id)) return
-    }
-  }
+  const tray = new CaptureTray()
   function onFrame(frame) {
     if (
       !ui.mode ||
@@ -531,7 +508,24 @@ export function useLink({
       pending(result.message, frame, v, result.kind)
       return
     }
+    const before = s.doc.cursor
     applyVision(v, result)
+    if (ui.mode === 'live' && variant.value === 'jieqi') {
+      const piece = tray.observe(
+        s.doc,
+        before,
+        result.kind,
+        pos.value.cells,
+        v.flipped,
+        frame.cached ? null : frame.tray,
+      )
+      if (piece) {
+        reanchor(pos.value)
+        persist()
+        event('已识别吃暗 · ' + names[piece])
+        refresh()
+      }
+    }
   }
   function resetState() {
     if (s.modal === 'series') {
@@ -541,6 +535,7 @@ export function useLink({
     }
     clearWait()
     follower.reset()
+    tray.reset()
     startingBoard = ''
     state.value = null
     ui.pending = null
@@ -645,8 +640,7 @@ export function useLink({
     control.off()
   }
   function reanchor(p) {
-    if (state.value)
-      follower.anchor(p, state.value, ui.known && !ui.estimated)
+    if (state.value) follower.anchor(p, state.value, ui.known && !ui.estimated)
   }
   function accept() {
     const v = ui.pending

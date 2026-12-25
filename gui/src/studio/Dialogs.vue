@@ -10,7 +10,6 @@ import {
   notation,
   names,
   choices,
-  opp,
   modeTitle,
   validate,
   estimatePool,
@@ -186,13 +185,7 @@ const commands = [
     >
       <div class="dialog-head row">
         <h2>
-          {{
-            s.pending
-              ? s.pending.dark
-                ? '确认翻子'
-                : '确认被吃暗子'
-              : namesMap[s.modal]
-          }}
+          {{ s.pending ? '确认翻子' : namesMap[s.modal] }}
         </h2>
         <span class="spacer"></span>
         <button class="icon" title="关闭" @click="close">
@@ -202,49 +195,25 @@ const commands = [
       <div class="dialog-body">
         <template v-if="s.pending">
           <h3>{{ notation(pos, s.pending.uci) }}</h3>
-          <template v-if="s.pending.dark">
-            <p>实际翻出的棋子</p>
-            <div class="actions choice">
-              <button
-                v-for="c in choices(pos.pool, pos.turn)"
-                :key="c"
-                :class="{
-                  pale: s.pending.reveal === c,
-                  red: pos.turn === 'red',
-                }"
-                @click="s.pending.reveal = c"
-              >
-                {{ names[c] }} ×{{ pos.pool[c] }}
-              </button>
-            </div>
-          </template>
-          <template v-if="s.pending.eatDark">
-            <p>被吃的暗子</p>
-            <div class="actions choice">
-              <button
-                :class="{ pale: !s.pending.capture }"
-                @click="s.pending.capture = ''"
-              >
-                未知
-              </button>
-              <button
-                v-for="c in choices(pos.pool, opp(pos.turn))"
-                :key="c"
-                :class="{ pale: s.pending.capture === c }"
-                @click="s.pending.capture = c"
-              >
-                {{ names[c] }}
-              </button>
-            </div>
-            <p class="smalltext muted">
-              选择游戏中翻出的真实棋子，确认后会同步扣除暗子池；不清楚可选未知。
-            </p>
-          </template>
+          <p>实际翻出的棋子</p>
+          <div class="actions choice">
+            <button
+              v-for="c in choices(pos.pool, pos.turn)"
+              :key="c"
+              :class="{
+                pale: s.pending.reveal === c,
+                red: pos.turn === 'red',
+              }"
+              @click="s.pending.reveal = c"
+            >
+              {{ names[c] }} ×{{ pos.pool[c] }}
+            </button>
+          </div>
           <div class="end">
             <button class="standard" @click="close">取消</button
             ><button
               class="standard solid"
-              :disabled="s.pending.dark && !s.pending.reveal"
+              :disabled="!s.pending.reveal"
               @click="acceptFlip"
             >
               落子

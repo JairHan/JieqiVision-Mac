@@ -346,8 +346,8 @@ function number(n) {
       </div>
     </section>
     <Material />
-    <details class="group analysis-tools">
-      <summary>分析工具</summary>
+    <section class="group analysis-tools">
+      <h3>分析工具</h3>
       <div class="row spread">
         <label class="switch"
           ><input type="checkbox" v-model="prefs.arrows" /><span></span
@@ -385,7 +385,7 @@ function number(n) {
         <button class="textlink" @click="openDialog('book')">开局库</button>
         <button class="textlink" @click="openDialog('log')">引擎输出</button>
       </div>
-    </details>
+    </section>
   </div>
 </template>
 <style scoped>

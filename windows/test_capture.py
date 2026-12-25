@@ -49,7 +49,6 @@ def check(host):
         return w.evaluate_js("""(() => {
           const list = document.querySelector('.capture-list')
           if (!list) return ''
-          list.open = true
           return [...list.querySelectorAll('button, span')]
             .map(el => el.textContent.trim()).join(',')
         })()""")
@@ -71,7 +70,7 @@ def check(host):
 
         wait(reloaded)
 
-        play_move(7, 7, 4, 7)  # 红方 h2e2，翻开红车
+        play_move(0, 6, 0, 5)  # 红方 a3a4，翻开红车
         wait(lambda: w.evaluate_js("!!document.querySelector('.dialog .choice')"))
         choose(0, "车")
         land()
@@ -87,7 +86,14 @@ def check(host):
         # 被吃暗子先保留未知，随后从吃子记录补录。
         land()
         wait(lambda: "暗" in captured_text())
-        assert w.evaluate_js("!!document.querySelector('.capture-list button.unknown')")
+        assert w.evaluate_js("""(() => {
+          const token = document.querySelector('.capture-list .unknown.black')
+          return !document.querySelector('details.capture-list, details.analysis-tools') &&
+            document.querySelector('.analysis-tools .switch').offsetHeight > 0 &&
+            token.offsetHeight > 0 && getComputedStyle(token).color ===
+              getComputedStyle(document.querySelector('.material-row b.black')).color &&
+            getComputedStyle(token).borderColor === getComputedStyle(token).color
+        })()""")
         before = w.evaluate_js("""(() => {
           const token = [...document.querySelectorAll('.material-token.black')]
             .find(el => el.title.startsWith('暗池中候选 马 '))
@@ -110,6 +116,19 @@ def check(host):
         })()""")
         assert after == "1", after
         print("Captured hidden piece confirmed as 马; capture list updated and pool 2 -> 1", flush=True)
+        play_move(7, 2, 7, 9)  # 黑方 h7h0，吃掉红暗子
+        wait(lambda: w.evaluate_js("!!document.querySelector('.dialog .choice')"))
+        choose(0, "炮")
+        land()
+        wait(lambda: captured_text() == "马,暗")
+        assert w.evaluate_js("""(() => {
+          const token = document.querySelector('.capture-list .unknown.red')
+          const style = getComputedStyle(token)
+          return style.color === getComputedStyle(document.querySelector('.material-row b.red')).color &&
+            style.color !== getComputedStyle(document.querySelector('.capture-list .black')).color &&
+            style.borderColor === style.color
+        })()""")
+        print("Capture colors and expanded tools passed", flush=True)
         check.passed = True
     finally:
         w.destroy()

@@ -193,6 +193,33 @@ struct Raster{
         return cell;
     }
 };
+// JJ 下方吃子栏每行六格。单独读取原图中的窄条，不把小棋子送入棋盘检测器。
+// 亮子和变暗的子共用归一化字形，累计数量只用于对比吃子前后的差异。
+using Tray=std::array<int,16>;
+inline Tray readTray(const Raster &strip,double x,double y,double dx,double dy){
+    Tray counts{};
+    for(int slot=0;slot<12;slot++){
+        double cx=x+(.731*(slot%6)-.16)*dx,cy=y+(10.12+.745*(slot/6))*dy;
+        if(cx-.29*dx<0 || cx+.29*dx>=strip.w || cy-.29*dy<0 || cy+.29*dy>=strip.h)break;
+        Cell best;
+        for(double v:{0.,-.045,.045})for(double u:{0.,-.04,.04}){
+            auto cell=strip.score(cx+u*dx,cy+v*dy,.69*dx,.71*dy);
+            if(cell.match>best.match)best=cell;
+        }
+        if(best.match<.60 || best.lead<.13 || best.id%8==0 || best.id%8==7)break;
+        // 同种棋子叠放后右上角出现红色数量角标。只使用有无角标，
+        // 无法区分的更大数量不作额外推断。
+        int badge=0;
+        for(int j=-4;j<=4;j++)for(int i=-4;i<=4;i++){
+            int px=int(cx+(.23+i*.018)*dx),py=int(cy+(-.215+j*.018)*dy);
+            if(px<0||px>=strip.w||py<0||py>=strip.h)continue;
+            auto p=strip.pixels.data()+4*(py*strip.w+px);
+            badge+=p[0]>115 && p[1]<75 && p[0]-p[1]>95 && p[2]<105;
+        }
+        counts[best.id]+=1+(badge>=36);
+    }
+    return counts;
+}
 struct Result {
     bool covered=false;
     int solid=0;

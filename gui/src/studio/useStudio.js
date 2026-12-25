@@ -741,13 +741,10 @@ export function useStudio() {
           )?.capture || ''
         : ''
     const askReveal = dark && prefs.reveal === 'free'
-    const askCapture = eatDark && !rememberedCapture
-    if (!s.pending && source === 'manual' && (askReveal || askCapture)) {
+    if (!s.pending && source === 'manual' && askReveal) {
       s.pending = {
         uci,
         source,
-        dark: askReveal,
-        eatDark,
         reveal: '',
         capture: rememberedCapture,
       }
@@ -759,7 +756,7 @@ export function useStudio() {
         children.find(
           (n) => n.move?.slice(0, 2) === uci.slice(0, 2) && p.pool[n.reveal],
         )?.reveal || drawPiece(p.pool, p.turn)
-    // 被吃暗子的身份不能靠随机猜测。手动吃子会先询问，其他来源未知时保留未知。
+    // 被吃暗子的身份不能靠随机猜测。未识别时保留未知。
     if (eatDark && !capture) capture = rememberedCapture
     tick()
     if (result.value) return
@@ -784,7 +781,7 @@ export function useStudio() {
   }
   function acceptFlip() {
     const t = s.pending
-    if (!t || (t.dark && !t.reveal)) return
+    if (!t?.reveal) return
     s.pending = null
     move(t.uci, 'chosen', t.reveal, t.capture)
   }
@@ -1438,7 +1435,6 @@ export function useStudio() {
     stopSearch,
     persist,
     runSearch,
-    reviewCapture,
   })
   // 评分、自动分析和走棋使用同一阵营。本地翻转不会改变原窗口中的我方。
   const perspective = computed(() => ({

@@ -108,7 +108,7 @@ export function recordMoves(doc, steps, source = 'manual') {
   }
   return doc.cursor
 }
-// 被吃暗子的身份只能由知道实盘的人确认。修正一个节点后，后续所有分支的
+// 被吃暗子的身份可由吃子栏或人工补录。修正一个节点后，后续所有分支的
 // 暗子池和已吃记录都需要按新的候选池重新推算；存在无法重放的记录时整体回滚。
 export function changeCapture(doc, nodeId, piece = '') {
   const source = doc.nodes[nodeId]
