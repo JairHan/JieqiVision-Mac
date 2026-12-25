@@ -49,6 +49,7 @@ const lines = computed(() =>
       : [],
 )
 const active = computed(() => e.phase === 'thinking' || e.phase === 'stopping')
+const metrics = computed(() => score.value || (active.value ? e.progress : {}))
 const thinkingTime = computed(() => {
   const tenths = e.fen === current.value.fen ? Math.floor(e.elapsedMs / 100) : 0
   const minutes = String(Math.floor(tenths / 600)).padStart(2, '0')
@@ -162,15 +163,15 @@ function number(n) {
       </div>
       <div class="metrics">
         <span
-          >深度 <b>{{ score?.depth || '—' }}</b></span
+          >深度 <b>{{ metrics.depth || '—' }}</b></span
         >
         <span
-          >节点 <b>{{ number(score?.nodes) }}</b></span
+          >节点 <b>{{ number(metrics.nodes) }}</b></span
         >
         <span title="引擎上一次报告的搜索用时"
           >引擎用时
           <b>{{
-            score?.time ? (score.time / 1000).toFixed(2) + ' s' : '—'
+            metrics.time ? (metrics.time / 1000).toFixed(2) + ' s' : '—'
           }}</b></span
         >
       </div>
@@ -328,7 +329,7 @@ function number(n) {
             : s.review
               ? '正在逐步复盘'
               : active
-                ? '正在比较候选…'
+                ? '正在计算，完成后显示候选…'
                 : '开始分析后显示候选及后续变化')
         }}
       </div>

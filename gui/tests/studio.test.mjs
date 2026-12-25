@@ -18,7 +18,12 @@ import {
   estimatePool,
 } from '../src/studio/position.js'
 import { paths, Follower } from '../src/studio/continuity.js'
-import { createEngine, parseInfo, labelScore } from '../src/studio/engine.js'
+import {
+  createEngine,
+  parseInfo,
+  labelScore,
+  parseProgress,
+} from '../src/studio/engine.js'
 import { lessons } from '../src/studio/lessons.js'
 import {
   readText,
@@ -516,5 +521,183 @@ test('自动走棋限时只收束当前搜索，仍须等合法 bestmove，取�
     assert.equal(api.ui.best, '')
   } finally {
     api.close()
+  }
+})
+
+test('固定时间和固定深度只在 bestmove 后发布最终结果', async () => {
+  const sent = []
+  const engine = createEngine(
+    async (op, msg) => {
+      sent.push({ op, ...msg })
+    },
+    { threads: 1, hash: 16 },
+  )
+  try {
+    const first = engine.search(normal(), { mode: 'time', ms: 5000, pv: 3 })
+    const id = sent.find((x) => x.op === 'start').session
+    engine.receive({ id, text: 'uciok' })
+    engine.receive({ id, text: 'readyok' })
+    const go = () => sent.filter((x) => /^go /.test(x.text || '')).at(-1).text
+    assert.equal(go(), 'go movetime 5000')
+    const finished = []
+    first.then(() => finished.push('first'))
+    for (const text of [
+      'info depth 8 multipv 1 score cp 31 nodes 1200 nps 600 time 200 pv h2e2 h9g7',
+      'info depth 8 multipv 2 score cp 12 pv h0g2 h9g7',
+      'info depth 14 multipv 1 score cp 77 nodes 7000 nps 1200 time 900 pv b2e2 b9c7',
+      'info depth 14 multipv 2 score cp 44 pv h2e2 h9g7',
+    ])
+      engine.receive({ id, text })
+    await Promise.resolve()
+    assert.deepEqual(finished, [])
+    assert.equal(engine.ui.phase, 'thinking')
+    assert.deepEqual(engine.ui.pv, [])
+    assert.equal(engine.ui.best, '')
+    assert.deepEqual(engine.ui.progress, {
+      depth: 14,
+      nodes: 7000,
+      time: 900,
+      nps: 1200,
+    })
+    engine.receive({ id, text: 'info nodes 7600 time 1000' })
+    assert.deepEqual(engine.ui.progress, {
+      depth: 14,
+      nodes: 7600,
+      time: 1000,
+      nps: 1200,
+    })
+    assert.deepEqual(engine.ui.pv, [])
+    assert.deepEqual(parseProgress('info depth 7 nodes 4800'), {
+      depth: 7,
+      nodes: 4800,
+    })
+
+    engine.receive({ id, text: 'bestmove b2e2' })
+    const one = await first
+    assert.deepEqual(finished, ['first'])
+    assert.equal(one.move, 'b2e2')
+    assert.equal(engine.ui.best, 'b2e2')
+    assert.deepEqual(
+      engine.ui.pv.map((entry) => [entry.rank, entry.depth, entry.pv[0]]),
+      [
+        [1, 14, 'b2e2'],
+        [2, 14, 'h2e2'],
+      ],
+    )
+
+    const second = engine.search(normal(), { mode: 'depth', depth: 18, pv: 1 })
+    assert.equal(go(), 'go depth 18')
+    assert.deepEqual(engine.ui.pv, [])
+    assert.equal(engine.ui.best, '')
+    assert.deepEqual(engine.ui.progress, {
+      depth: 0,
+      nodes: 0,
+      time: 0,
+      nps: 0,
+    })
+    engine.receive({
+      id,
+      text: 'info depth 12 score cp 20 nodes 1800 time 400 nps 900 pv a3a4',
+    })
+    engine.receive({
+      id,
+      text: 'info depth 18 score cp 55 nodes 5000 time 1000 nps 1500 pv h0g2',
+    })
+    assert.deepEqual(engine.ui.pv, [])
+    assert.equal(engine.ui.progress.depth, 18)
+    assert.equal(engine.ui.progress.nodes, 5000)
+    assert.equal(engine.ui.progress.time, 1000)
+    engine.receive({ id, text: 'bestmove h0g2' })
+    const two = await second
+    assert.equal(two.move, 'h0g2')
+    assert.equal(engine.ui.best, 'h0g2')
+    assert.deepEqual(
+      engine.ui.pv.map((entry) => [entry.depth, entry.pv[0]]),
+      [[18, 'h0g2']],
+    )
+  } finally {
+    engine.close()
+  }
+})
+
+test('持续分析只在手动停止后发布最后一次完整评估', async () => {
+  const sent = []
+  const engine = createEngine(
+    async (op, msg) => {
+      sent.push({ op, ...msg })
+    },
+    { threads: 1, hash: 16 },
+  )
+  try {
+    const first = engine.search(normal(), { mode: 'infinite', pv: 1 })
+    const id = sent.find((x) => x.op === 'start').session
+    engine.receive({ id, text: 'uciok' })
+    engine.receive({ id, text: 'readyok' })
+    assert.equal(
+      sent.filter((x) => /^go /.test(x.text || '')).at(-1).text,
+      'go infinite',
+    )
+    engine.receive({ id, text: 'info depth 11 score cp 25 pv h2e2 h9g7' })
+    engine.receive({ id, text: 'info depth 15 score cp 63 pv b2e2 b9c7' })
+    assert.deepEqual(engine.ui.pv, [])
+    assert.equal(engine.ui.best, '')
+
+    engine.cancel(false, true)
+    assert.equal(await first, null)
+    assert.equal(engine.ui.phase, 'stopping')
+    assert.deepEqual(
+      engine.ui.pv.map((entry) => [entry.depth, entry.pv[0]]),
+      [[15, 'b2e2']],
+    )
+    engine.receive({ id, text: 'bestmove b2e2' })
+    assert.equal(engine.ui.phase, 'ready')
+    assert.deepEqual(
+      engine.ui.pv.map((entry) => entry.pv[0]),
+      ['b2e2'],
+    )
+
+    const next = engine.search(normal(), { mode: 'infinite', pv: 1 })
+    assert.deepEqual(engine.ui.pv, [])
+    engine.receive({ id, text: 'info depth 9 score cp 15 pv h0g2' })
+    assert.deepEqual(engine.ui.pv, [])
+    engine.cancel(false)
+    assert.equal(await next, null)
+    assert.deepEqual(engine.ui.pv, [])
+    engine.receive({ id, text: 'bestmove h0g2' })
+    assert.equal(engine.ui.phase, 'ready')
+    assert.deepEqual(engine.ui.pv, [])
+    assert.equal(engine.ui.best, '')
+  } finally {
+    engine.close()
+  }
+})
+
+test('最终着法与搜索中首选不同时，不能借用其他候选的分数', async () => {
+  let id
+  const engine = createEngine(async (op, data) => {
+    if (op === 'start') id = data.session
+  }, {})
+  const frame = (text) => engine.receive({ id, text })
+  try {
+    const first = engine.search(normal(), { pv: 2 })
+    frame('uciok')
+    frame('readyok')
+    frame('info depth 9 multipv 1 score cp 66 pv h2e2')
+    frame('info depth 9 multipv 2 score cp 42 pv b2e2')
+    frame('bestmove b2e2')
+    assert.equal((await first).main.cp, 42)
+    assert.deepEqual(
+      engine.ui.pv.map((line) => line.rank),
+      [1, 2],
+    )
+    assert.equal(engine.ui.pv[0].pv[0], 'b2e2')
+    const next = engine.search(normal())
+    frame('info depth 2 score cp 60 pv h2e2')
+    frame('bestmove b2e2')
+    assert.equal((await next).main, null)
+    assert.deepEqual(engine.ui.pv, [])
+    assert.equal(engine.ui.best, 'b2e2')
+  } finally {
+    engine.close()
   }
 })

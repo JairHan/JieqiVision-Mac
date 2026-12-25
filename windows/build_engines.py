@@ -1,11 +1,12 @@
 from pathlib import Path
-import concurrent.futures, subprocess, shutil, sys, zipfile, hashlib
+import concurrent.futures, os, subprocess, shutil, sys, zipfile, hashlib
 
 root = Path(__file__).resolve().parents[1]
 vendor = root / "vendor"
 out = vendor / "engines"
 src = root / "res/engines"
 compiler = vendor / "llvm-mingw-20250613-ucrt-x86_64/bin/clang++.exe"
+jobs = max(1, int(os.environ.get("JIEQI_BUILD_JOBS", "6")))
 out.mkdir(exist_ok=True)
 
 def build(name, folder, files, options):
@@ -18,7 +19,7 @@ def build(name, folder, files, options):
             obj = vendor / (name + "-" + file.stem + ".o")
             run(["-O3", "-DNDEBUG", "-I.", "-mpopcnt", *options.split(), "-c", file, "-o", obj])
             return obj
-        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
             objs = list(pool.map(compile_file, files))
         run(["-static", "-s", *objs, "-o", (latest if name == "PikafishNext" else out)/(name+".exe"), "-ladvapi32", "-lpsapi", "-lbcrypt", "-lwinpthread"])
     print(name, flush=True)
