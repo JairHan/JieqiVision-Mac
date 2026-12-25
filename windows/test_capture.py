@@ -118,7 +118,7 @@ def check(host):
         print("Captured hidden piece confirmed as 马; capture list updated and pool 2 -> 1", flush=True)
         play_move(7, 2, 7, 9)  # 黑方 h7h0，吃掉红暗子
         wait(lambda: w.evaluate_js("!!document.querySelector('.dialog .choice')"))
-        choose(0, "炮")
+        choose(0, "砲")
         land()
         wait(lambda: captured_text() == "马,暗")
         assert w.evaluate_js("""(() => {
