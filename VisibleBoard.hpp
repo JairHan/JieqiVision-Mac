@@ -54,7 +54,7 @@ static NSDictionary *readVisibleBoard(Detector &det,CGImageRef img,CGRect board,
     if(verify){
         // 点击前额外过滤半途飞行和中心偏离交点的实体。普通预览不为这次检查付出开销。
         JJ::Grid fit{grid.origin.x,grid.origin.y,dx,dy};
-        fit.fit(boxes);
+        fit.fit(JJ::boxList(boxes));
         int anchors=0,badPose=0,badFit=0;
         double errorPose=0,errorFit=0;
         for(NSArray *b in boxes){

@@ -1,0 +1,16 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+if not exist vendor\www\index.html goto prepare
+if not exist vendor\venv\Scripts\pythonw.exe goto prepare
+if not exist vendor\PikaJieQi.exe goto prepare
+if not exist vendor\reader.dll goto prepare
+goto launch
+:prepare
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare-windows.ps1"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
+:launch
+start "" "vendor\venv\Scripts\pythonw.exe" "windows\app.py"

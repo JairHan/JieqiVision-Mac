@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import Studio from './studio/Studio.vue'
+import { windows } from './native'
 
 // Import Vuetify
 import 'vuetify/styles'
@@ -61,7 +62,8 @@ const vuetify = createVuetify({
   },
 })
 
-const classic = sessionStorage.getItem('jq-classic')==='1'
+// WebView2 宿主只实现了经典揭棋界面的引擎回调、窗口选择和采样协议。
+const classic = windows || sessionStorage.getItem('jq-classic')==='1'
 const app = createApp(classic?App:Studio)
 
 // Initialize i18n
@@ -71,8 +73,9 @@ app.use(i18n)
 app.use(vuetify)
 
 // Initialize panel manager
-if (classic) {
-  usePanelManager().initialize()
+if (classic) usePanelManager().initialize()
+// 只有 Mac 宿主支持双棋界面的多引擎会话，Windows 不显示无法使用的切换入口。
+if (classic && !windows) {
   const back=document.createElement('button')
   back.textContent='返回双棋'
   back.style.cssText='position:fixed;left:12px;bottom:10px;z-index:1990;padding:6px 12px;background:#086851;color:white;font-size:13px;border-radius:8px'

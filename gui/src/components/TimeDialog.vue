@@ -22,7 +22,6 @@
                 density="compact"
                 hide-details
                 class="code-editor"
-                @update:model-value="updateSettings"
                 :placeholder="advancedPlaceholder"
                 spellcheck="false"
                 wrap="off"
@@ -88,7 +87,6 @@
             :step="100"
             hide-details
             class="setting-input"
-            @update:model-value="updateSettings"
           ></v-text-field>
         </div>
 
@@ -106,7 +104,6 @@
             :step="100"
             hide-details
             class="setting-input"
-            @update:model-value="updateSettings"
           ></v-text-field>
         </div>
 
@@ -122,7 +119,6 @@
             :step="1"
             hide-details
             class="setting-input"
-            @update:model-value="updateSettings"
           ></v-text-field>
         </div>
 
@@ -138,7 +134,6 @@
             :step="1000"
             hide-details
             class="setting-input"
-            @update:model-value="updateSettings"
           ></v-text-field>
         </div>
 
@@ -153,7 +148,6 @@
             density="compact"
             hide-details
             class="setting-input"
-            @update:model-value="updateSettings"
           ></v-select>
         </div>
       </v-card-text>
@@ -415,8 +409,14 @@
 
   // Close the dialog
   const closeDialog = async () => {
-    // Ensure current settings are saved when closing the dialog
-    await saveSettings()
+    // Commit once so typing 50 never starts a search at depth 5.
+    const limit = (value: number, min: number, max: number, fallback: number) =>
+      Math.min(max, Math.max(min, Math.trunc(Number(value)) || fallback))
+    movetime.value = limit(movetime.value, 100, 10000, 1000)
+    maxThinkTime.value = limit(maxThinkTime.value, 100, 60000, 5000)
+    maxDepth.value = limit(maxDepth.value, 1, 100, 20)
+    maxNodes.value = limit(maxNodes.value, 1000, 10000000, 1000000)
+    await updateSettings()
     isVisible.value = false
   }
 
