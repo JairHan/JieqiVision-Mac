@@ -25,3 +25,10 @@ export function shouldSkipOpponentSearch({
     isOpponentTurn({ ai, turn, linkedSide, flipped })
   )
 }
+
+// 0 只关闭对应的时间上限，连线自动走棋仍受另一个有效上限约束。
+export function depthLimitMs(prefs, autoMove = false) {
+  const search = prefs.depthSeconds * 1000
+  const auto = autoMove ? prefs.autoDepthMs : 0
+  return search && auto ? Math.min(search, auto) : search || auto || 0
+}

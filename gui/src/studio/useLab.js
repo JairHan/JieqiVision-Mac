@@ -40,7 +40,10 @@ export function useLab({
   function spawn(lane, id, settings) {
     const enginePrefs = { ...settings, [modelKey(variant.value)]: id }
     const send = (op, payload) => native(op, { ...payload, lane: lane + 1 })
-    const worker = createEngine(send, enginePrefs, { nativeClock: true })
+    const worker = createEngine(send, enginePrefs, {
+      nativeClock: true,
+      secondary: true,
+    })
     seats[lane]?.close()
     seats[lane] = worker
     return worker
@@ -96,7 +99,10 @@ export function useLab({
     }
     if (!canCompare.value) return
     const actor = selection.value
-    const computer = spawn(0, actor.id, { threads: 1, hash: 32 })
+    const computer = spawn(0, actor.id, {
+      threads: prefs.compareThreads,
+      hash: prefs.compareHash,
+    })
     lab.parallel = true
     lab.secondary = computer.ui
     const p = pos.value

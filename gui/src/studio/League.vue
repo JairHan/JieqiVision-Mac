@@ -1,5 +1,9 @@
 <script setup>
 import { computed, inject } from 'vue'
+import { logicalThreads, hashLimit } from './hardware.js'
+import NumberField from './NumberField.vue'
+const maxThreads = logicalThreads()
+const maxHash = hashLimit(true)
 import { models } from './models.js'
 import { stateOf } from './notation.js'
 import { names, side, modeTitle, hidden } from './position.js'
@@ -105,16 +109,23 @@ const board = computed(() => current.value && stateOf(current.value.doc))
           </select></label
         >
         <label
-          v-for="[k, name] in [
-            ['ms', '每手上限（毫秒）'],
-            ['maxPly', '每局手数上限'],
-            ['threads', '每方线程'],
-            ['hash', '每方哈希（MB）'],
+          v-for="[field, name, low, high] in [
+            ['ms', '每手上限（毫秒）', 100, 30000],
+            ['maxPly', '每局手数上限', 2, 500],
+            ['threads', '每方线程', 1, maxThreads],
+            ['hash', '每方置换表（MB）', 1, maxHash],
           ]"
-          :key="k"
+          :key="field"
           class="field"
-          >{{ name }}<input type="number" v-model.number="lab.form[k]"
-        /></label>
+        >
+          {{ name }}
+          <NumberField
+            v-model="lab.form[field]"
+            :label="name"
+            :min="low"
+            :max="high"
+          />
+        </label>
         <label class="field" v-if="variant === 'jieqi'"
           >配对随机种子<input type="number" v-model.number="lab.form.seed"
         /></label>
@@ -122,8 +133,7 @@ const board = computed(() => current.value && stateOf(current.value.doc))
           >使用当前自选库快照<input type="checkbox" v-model="lab.form.book"
         /></label>
         <p class="smalltext muted">
-          每方 1 至 3 线程，16 至 128 MB 哈希。每手 100 至 30000 毫秒，每局 2 至
-          500 手。退出时保留进度，下次需手动继续。
+          双方各用一份置换表，实际线程和内存受各自引擎限制。退出时保留进度，下次需手动继续。
         </p>
         <button
           class="standard solid"

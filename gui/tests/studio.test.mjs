@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { CaptureTray } from '../src/studio/captureTray.js'
 import {
   initial,
   readFen,
@@ -25,10 +26,16 @@ import {
   parseProgress,
 } from '../src/studio/engine.js'
 import {
+  depthLimitMs,
   isOpponentTurn,
   ownSideFor,
   shouldSkipOpponentSearch,
 } from '../src/studio/analysisPolicy.js'
+import {
+  analysisKey,
+  makeAnalysisEntry,
+  usableAnalysis,
+} from '../src/studio/analysisLibrary.js'
 import { lessons } from '../src/studio/lessons.js'
 import {
   readText,
@@ -39,7 +46,16 @@ import {
   prune,
   documentFor,
   recordMoves,
+  changeCapture,
+  capturesAt,
+  append,
 } from '../src/studio/notation.js'
+import {
+  logicalThreads,
+  normalizeEngineSettings,
+  MAX_DEPTH,
+  MAX_THREADS,
+} from '../src/studio/hardware.js'
 
 const normal = () => initial('xiangqi')
 const view = (p, extra = {}) => ({
@@ -126,6 +142,214 @@ test('从两手画面无法推断暗子身份时不捏造翻子，也不多扣�
   assert.equal(doc.nodes.length, 2)
   assert.equal(doc.nodes[1].pair.uci, 'a9a4')
   assert.throws(() => pgn(doc))
+})
+test('漏掉中间帧的吃暗与回吃各记一次，双方视角只补记自己看得到的身份', () => {
+  const p = initial()
+  const a = advance(p, 'b2b9', 'C')
+  const b = advance(a, 'a9b9', 'r')
+  for (const flipped of [false, true]) {
+    const f = new Follower()
+    f.anchor(p, view(p, { flipped }), true, 0)
+    f.observe(view(b, { flipped }), { time: 100, sequence: 1 })
+    const result = f.observe(view(b, { flipped }), { time: 200, sequence: 2 })
+    assert.equal(result.kind, 'move')
+    assert.equal(result.steps.length, 2)
+    const doc = documentFor(p)
+    const tray = new CaptureTray()
+    const counts = Array(16).fill(0)
+    tray.observe(doc, 0, 'start', p.cells, flipped, counts)
+    recordMoves(doc, result.steps, 'link')
+    assert.deepEqual(
+      capturesAt(doc, 1).map((s) => s.taken),
+      ['x', 'X'],
+    )
+    tray.observe(doc, 0, 'move', b.cells, flipped, counts)
+    const next = counts.slice()
+    next[flipped ? 5 : 10] = 1
+    tray.observe(doc, 1, 'same', b.cells, flipped, next)
+    assert.equal(
+      tray.observe(doc, 1, 'same', b.cells, flipped, next),
+      flipped ? 'C' : 'b',
+    )
+    const saved = readDocument(JSON.parse(JSON.stringify(doc)))
+    assert.deepEqual(
+      capturesAt(saved, 1).map((s) => s.capture || s.taken),
+      flipped ? ['x', 'C'] : ['b', 'X'],
+    )
+    const after = stateOf(saved)
+    assert.equal(after.pool.C, flipped ? 1 : 2)
+    assert.equal(after.pool.b, flipped ? 2 : 1)
+    assert.equal(after.captured.b || 0, flipped ? 0 : 1)
+    assert.equal(after.captured.C || 0, 0)
+    assert.equal(validate(after), '')
+  }
+})
+test('双方连续吃子，迟到的吃子栏分批回填，不覆盖上一手', () => {
+  let p = initial()
+  const doc = documentFor(p),
+    tray = new CaptureTray(),
+    counts = Array(16).fill(0)
+  tray.observe(doc, 0, 'start', p.cells, false, counts)
+  for (const [uci, reveal] of [
+    ['b2b9', 'C'],
+    ['i9i8', 'p'],
+    ['h2h9', 'N'],
+  ]) {
+    const next = advance(p, uci, reveal)
+    const before = doc.cursor
+    recordMoves(doc, paths(p, next.cells)[0], 'link')
+    tray.observe(doc, before, 'move', next.cells, false, counts)
+    p = next
+  }
+  for (const index of [12, 10]) {
+    const next = counts.slice()
+    next[index]++
+    tray.observe(doc, doc.cursor, 'same', p.cells, false, next)
+    tray.observe(doc, doc.cursor, 'same', p.cells, false, next)
+    counts[index]++
+  }
+  assert.equal(doc.nodes[1].capture, 'r')
+  assert.equal(doc.nodes[3].capture, 'b')
+  assert.deepEqual(stateOf(doc).captured, { r: 1, b: 1 })
+})
+test('一帧翻子随即被回吃，吃子栏延迟至下一回合仍可补记', () => {
+  const p = initial(),
+    a = advance(p, 'b2b9', 'C'),
+    b = advance(a, 'a9b9', 'r')
+  const c = advance(b, 'a3a4', 'P')
+  const doc = documentFor(p),
+    f = new Follower(),
+    tray = new CaptureTray()
+  const counts = Array(16).fill(0)
+  tray.observe(doc, 0, 'start', p.cells, false, counts)
+  f.anchor(p, view(p), true, 0)
+  f.observe(view(a), { time: 20, sequence: 1 })
+  f.observe(view(b), { time: 90, sequence: 2 })
+  const fast = f.observe(view(b), { time: 190, sequence: 3 })
+  assert.equal(fast.kind, 'move')
+  recordMoves(doc, fast.steps, 'link')
+  assert.equal(doc.nodes[2].taken, 'C')
+  tray.observe(doc, 0, 'move', b.cells, false, counts)
+  recordMoves(doc, paths(b, c.cells)[0], 'link')
+  const next = counts.slice()
+  next[14]++
+  tray.preview(next)
+  assert.equal(tray.observe(doc, 2, 'move', c.cells, false, next), 'p')
+  assert.equal(doc.nodes[1].capture, 'p')
+  assert.equal(stateOf(doc).pool.p, 4)
+  assert.equal(stateOf(doc).pool.P, 4)
+  assert.equal(stateOf(doc).captured.p, 1)
+})
+test('断流接回按净减少数保留吃子，不伪造走法', () => {
+  const p = initial()
+  const b = advance(advance(p, 'b2b9', 'C'), 'a9b9', 'r')
+  const doc = documentFor(p)
+  append(doc, { source: 'gap', fen: toFen(b) })
+  assert.deepEqual(
+    capturesAt(doc, 1).map((s) => s.taken),
+    ['X', 'x'],
+  )
+  assert.equal(doc.nodes[1].move, undefined)
+})
+test('确认被吃暗子身份后同步更新暗池、吃子记录和后续局面', () => {
+  let p = initial('jieqi')
+  p = advance(p, 'h2e2', 'R')
+  p = advance(p, 'a9a8', 'r')
+  const move = 'b2b9',
+    [from, to] = parseMove(move)
+  const unknown = advance(p, move, 'N', '')
+  const known = advance(p, move, 'N', 'r')
+  assert.equal(unknown.captured.r || 0, 0)
+  assert.equal(known.captured.r, 1)
+  assert.equal(unknown.pool.r - known.pool.r, 1)
+
+  const doc = documentFor(p)
+  recordMoves(
+    doc,
+    [
+      {
+        uci: move,
+        reveal: 'N',
+        capture: '',
+        taken: p.cells[to],
+        after: unknown,
+      },
+    ],
+    'manual',
+  )
+  const next = moves(unknown).find(
+    (m) => !hidden(unknown.cells[parseMove(m)[0]]),
+  )
+  const nextAfter = advance(unknown, next)
+  const nextAfterKnown = advance(known, next)
+  recordMoves(
+    doc,
+    [
+      {
+        uci: next,
+        reveal: '',
+        capture: '',
+        taken: unknown.cells[parseMove(next)[1]],
+        after: nextAfter,
+      },
+    ],
+    'manual',
+  )
+  assert.equal(doc.nodes[1].capture, '')
+  assert.equal(doc.nodes[2].fen, toFen(nextAfter))
+
+  const fixed = changeCapture(doc, 1, 'r')
+  assert.equal(fixed.nodes[1].capture, 'r')
+  assert.equal(fixed.nodes[1].fen, toFen(known))
+  assert.equal(fixed.nodes[2].fen, toFen(nextAfterKnown))
+  assert.equal(stateOf(fixed, 2).captured.r, 1)
+  // 原文档不被意外修改；错误阵营的身份和来自空池的身份会被拒绝。
+  assert.equal(doc.nodes[1].capture, '')
+  assert.equal(doc.nodes[2].fen, toFen(nextAfter))
+  assert.throws(() => changeCapture(doc, 1, 'R'), /暗子池/)
+  assert.throws(() => changeCapture(doc, 1, 'k'), /暗子池/)
+  const reset = changeCapture(fixed, 1, '')
+  assert.equal(reset.nodes[1].capture, '')
+  assert.equal(reset.nodes[1].fen, toFen(unknown))
+  assert.equal(reset.nodes[2].fen, toFen(nextAfter))
+})
+test('下方吃子栏延迟更新，两帧确认暗吃，仅扣一次；对方吃我方暗子保持未知', () => {
+  for (const flipped of [false, true]) {
+    const tray = new CaptureTray()
+    const p = initial('jieqi')
+    const doc = documentFor(p)
+    const empty = Array(16).fill(0)
+    tray.observe(doc, 0, 'start', p.cells, flipped, empty)
+    const after = advance(p, 'b2b9', 'C')
+    recordMoves(doc, [{ uci: 'b2b9', reveal: 'C', taken: 'x', after }], 'link')
+    const observe = (counts, kind = 'same') =>
+      tray.observe(doc, 0, kind, after.cells, flipped, counts)
+    observe(empty, 'move')
+    const counts = [...empty]
+    counts[12] = 1
+    observe(counts)
+    assert.equal(doc.nodes[1].capture, '')
+    observe(counts)
+    observe(counts)
+    assert.equal(doc.nodes[1].capture, flipped ? '' : 'r')
+    assert.equal(stateOf(doc).pool.r, flipped ? 2 : 1)
+  }
+})
+test('黑方在下时识别红暗子，换局后不回填旧记录', () => {
+  const tray = new CaptureTray()
+  const p = { ...initial('jieqi'), turn: 'black' }
+  const doc = documentFor(p)
+  const counts = Array(16).fill(0)
+  tray.observe(doc, 0, 'start', p.cells, true, counts)
+  const after = advance(p, 'b7b0', 'c')
+  recordMoves(doc, [{ uci: 'b7b0', reveal: 'c', taken: 'X', after }], 'link')
+  const next = [...counts]
+  next[6] = 1
+  tray.observe(doc, 0, 'move', after.cells, true, next)
+  assert.equal(tray.observe(doc, 1, 'same', after.cells, true, next), 'P')
+  assert.equal(stateOf(doc).pool.P, 4)
+  tray.observe(doc, 1, 'start', p.cells, true, counts)
+  assert.equal(tray.observe(doc, 1, 'same', after.cells, true, next), undefined)
 })
 test('已知轮次的快速双方着法、未知轮次歧义、投屏回执匹配', () => {
   const p = initial(),
@@ -279,6 +503,39 @@ test('引擎查询被新查询取代，停算回执与过期进程不能写回',
   } finally {
     engine.close()
   }
+})
+test('手动深度和线程按逻辑处理器数量归一化', () => {
+  assert.equal(logicalThreads(20), 20)
+  assert.equal(logicalThreads(14), 14)
+  assert.equal(logicalThreads(96), MAX_THREADS)
+  assert.equal(logicalThreads(null), 8)
+  assert.equal(logicalThreads('bad'), 8)
+  assert.equal(logicalThreads(4.9), 4)
+
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 37, threads: 20 }, undefined, 20),
+    { depth: 37, threads: 20 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 999, threads: 999 }, undefined, 20),
+    { depth: MAX_DEPTH, threads: 20 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 0, threads: -2 }, undefined, 20),
+    { depth: 1, threads: 1 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings(
+      { depth: '', threads: '' },
+      { depth: 25, threads: 7 },
+      20,
+    ),
+    { depth: 25, threads: 7 },
+  )
+  assert.deepEqual(
+    normalizeEngineSettings({ depth: 18.6, threads: '12' }, undefined, 20),
+    { depth: 19, threads: 12 },
+  )
 })
 test('两种棋规下随机快走的落点、轮次和还原路径一致', () => {
   let seed = 918
@@ -476,6 +733,59 @@ test('长搜仅在节点增加时续期，停止后进度消息不能覆盖停�
   }
 })
 
+test('固定深度和连线限时取较短的有效值，局面库区分深度和限时', () => {
+  const prefs = { depthSeconds: 10, autoDepthMs: 3000 }
+  assert.equal(depthLimitMs(prefs), 10000)
+  assert.equal(depthLimitMs(prefs, true), 3000)
+  prefs.depthSeconds = 1
+  assert.equal(depthLimitMs(prefs, true), 1000)
+  prefs.autoDepthMs = 0
+  assert.equal(depthLimitMs(prefs, true), 1000)
+  prefs.depthSeconds = 0
+  assert.equal(depthLimitMs(prefs), 0)
+  assert.equal(depthLimitMs(prefs, true), 0)
+  prefs.autoDepthMs = 3000
+  assert.equal(depthLimitMs(prefs, true), 3000)
+  const key = (depth, finishMs) =>
+    analysisKey(initial(), 'jieqi', { mode: 'depth', depth, finishMs })
+  assert.notEqual(key(80, 0), key(80, 1000))
+  assert.notEqual(key(80, 2000), key(80, 1000))
+  assert.notEqual(key(80, 1000), key(81, 1000))
+})
+
+test('普通分析先到深度就返回，旧的超时回调不能停止下一手', async (t) => {
+  const calls = [],
+    timers = []
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    timers.push({ fn, ms })
+    return timers.length
+  })
+  t.mock.method(globalThis, 'clearTimeout', () => {})
+  const api = createEngine(
+    async (op, data) => calls.push({ op, ...data }),
+    {},
+    {},
+  )
+  try {
+    const p = initial('xiangqi')
+    const done = api.search(p, { mode: 'depth', depth: 1, finishMs: 2000 })
+    const id = calls[0].session
+    for (const text of ['uciok', 'readyok', 'bestmove h2e2'])
+      api.receive({ id, text })
+    assert.equal((await done).move, 'h2e2')
+    const next = api.search(p, { mode: 'depth', depth: 80, finishMs: 1000 })
+    timers.find((t) => t.ms === 2000).fn()
+    assert.equal(calls.at(-1).text, 'go depth 80')
+    timers.find((t) => t.ms === 1000).fn()
+    assert.equal(calls.at(-1).text, 'stop')
+    assert.equal(calls.at(-1).finish, true)
+    api.receive({ id, text: 'bestmove h2e2' })
+    assert.equal((await next).move, 'h2e2')
+  } finally {
+    api.close()
+  }
+})
+
 test('自动走棋限时只收束当前搜索，仍须等合法 bestmove，取消时不能重用', async (t) => {
   const calls = [],
     timers = []
@@ -608,6 +918,140 @@ test('自动分析按我方回合与电脑出招需求决定是否跳过对手',
     }),
     true,
   )
+})
+
+test('本地局面库只复用同引擎、同搜索限制的完全相同局面', () => {
+  const p = normal()
+  const answer = {
+    move: 'h2e2',
+    pv: [
+      {
+        rank: 1,
+        cp: 30,
+        mate: false,
+        pv: ['h2e2', 'h9g7'],
+        depth: 12,
+        nodes: 1000,
+        time: 500,
+        nps: 2000,
+        bound: false,
+        label: '红优 30',
+      },
+      {
+        rank: 2,
+        cp: 10,
+        mate: false,
+        pv: ['h0g2', 'h9g7'],
+        depth: 12,
+        nodes: 1000,
+        time: 500,
+        nps: 2000,
+        bound: false,
+        label: '红优 10',
+      },
+    ],
+  }
+  const options = { mode: 'time', ms: 1100, depth: 16 }
+  const key = analysisKey(p, 'pika-next', options)
+  const entry = makeAnalysisEntry({
+    key,
+    model: 'pika-next',
+    variant: 'xiangqi',
+    answer,
+  })
+  assert(entry)
+  const hit = usableAnalysis(entry, {
+    key,
+    model: 'pika-next',
+    p,
+    pv: 2,
+  })
+  assert.equal(hit.move, 'h2e2')
+  assert.equal(hit.pv.length, 2)
+  assert.equal(hit.pv[0].pv[0], 'h2e2')
+  // 内存和线程改变后不能拿旧设置的缓存代替一次新分析。
+  assert.notEqual(
+    analysisKey(p, 'pika-next', { ...options, resources: [3, 137, {}] }),
+    analysisKey(p, 'pika-next', { ...options, resources: [9, 768, {}] }),
+  )
+  const malformed = {
+    ...entry,
+    pv: [entry.pv[0], { ...entry.pv[1], pv: ['a9a9'] }],
+  }
+  assert.equal(
+    usableAnalysis(malformed, { key, model: 'pika-next', p, pv: 2 }),
+    null,
+  )
+  assert.equal(
+    usableAnalysis(entry, { key, model: 'pika-next', p, pv: 3 }),
+    null,
+  )
+  assert.equal(usableAnalysis(entry, { key, model: 'fairy', p, pv: 1 }), null)
+  assert.equal(
+    usableAnalysis(entry, {
+      key: analysisKey(p, 'pika-next', { mode: 'time', ms: 5000 }),
+      model: 'pika-next',
+      p,
+      pv: 1,
+    }),
+    null,
+  )
+  assert.notEqual(analysisKey(p, 'pika-next', { mode: 'time', ms: 5000 }), key)
+  assert.notEqual(
+    analysisKey(p, 'pika-next', { mode: 'depth', depth: 18 }),
+    key,
+  )
+  assert.notEqual(analysisKey(p, 'pika', options), key)
+  assert.notEqual(analysisKey(advance(p, 'h2e2'), 'pika-next', options), key)
+  assert.notEqual(
+    analysisKey(p, 'pika-next', {
+      ...options,
+      engineFen: '4k4/9/9/9/9/9/9/9/9/4K4 w - -',
+    }),
+    key,
+  )
+  // 步数和回合计数不影响同一局面的命中。
+  assert.equal(
+    analysisKey({ ...p, half: 12, full: 30 }, 'pika-next', options),
+    key,
+  )
+  assert.equal(
+    makeAnalysisEntry({
+      key,
+      model: 'pika-next',
+      variant: 'xiangqi',
+      answer: { ...answer, move: 'a3a4' },
+    }),
+    null,
+  )
+})
+
+test('本地局面库结果可直接发布给箭头和自动走棋共用的引擎界面', () => {
+  const engine = createEngine(async () => {}, {})
+  try {
+    const p = normal()
+    const line = {
+      rank: 1,
+      cp: 33,
+      mate: false,
+      pv: ['h2e2', 'h9g7'],
+      depth: 12,
+      nodes: 1000,
+      time: 500,
+      nps: 2000,
+      bound: false,
+      label: '红优 33',
+    }
+    engine.present(p, { move: 'h2e2', pv: [line] })
+    assert.equal(engine.ui.phase, 'ready')
+    assert.equal(engine.ui.fen, toFen(p))
+    assert.equal(engine.ui.best, 'h2e2')
+    assert.equal(engine.ui.delivery, null)
+    assert.deepEqual(engine.ui.pv, [line])
+    assert(engine.ui.lines.at(-1).includes('本地局面库'))
+  } finally {
+    engine.close()
+  }
 })
 
 test('固定时间和固定深度只在 bestmove 后发布最终结果', async () => {

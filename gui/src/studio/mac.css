@@ -513,13 +513,6 @@
 .mac .opts-grid select {
   width: 145px;
 }
-.mac .timing-editor input[type='number'] {
-  min-height: 31px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--faint);
-  padding: 3px 8px;
-}
 .mac .dialog.config {
   width: min(590px, 94vw);
 }

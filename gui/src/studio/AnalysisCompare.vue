@@ -1,9 +1,21 @@
 <script setup>
 import { computed, inject } from 'vue'
+import { engineResources } from './hardware.js'
 import { notation, parseMove, legal } from './position.js'
 const api = inject('studio')
 const { model, pos, evalOf, e, scoreText, scoreTone } = api
 const { lab, compare, canCompare, selection, choices } = api.lab
+const resources = computed(() =>
+  engineResources(
+    {
+      threads: api.prefs.compareThreads,
+      hash: api.prefs.compareHash,
+    },
+    selection.value.id,
+    [],
+    { secondary: true },
+  ),
+)
 const second = computed(() => lab.secondary?.pv[0])
 function show(m) {
   return m && legal(pos.value, ...parseMove(m)) ? notation(pos.value, m) : '—'
@@ -54,8 +66,10 @@ function show(m) {
       </p>
     </div>
     <p v-else class="smalltext muted">
-      仅比较当前盘面。副引擎单线程、32 MB
-      哈希。走子、开启托管或过热时自动退出对比。
+      仅比较当前盘面。副引擎 {{ resources.threads }} 线程、{{
+        resources.hash
+      }}
+      MB 置换表，可在引擎设置中调整。走子、开启托管或过热时自动退出对比。
     </p>
   </section>
 </template>

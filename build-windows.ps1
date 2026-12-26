@@ -5,38 +5,70 @@ Builds QiMou from source on Windows 10/11 x64.
 .DESCRIPTION
 Checks the native toolchain, restores checksum-verified assets and dependencies,
 builds the C++ host, reader and chess engines, builds the WebView2 frontend,
-runs the tests and optionally creates a standalone package.
+runs the tests and by default creates the standalone directory, portable ZIP
+and setup.exe from the same build. Both release files get SHA-256 sidecars.
+
+.PARAMETER SourceOnly
+Build and test the local version for start-windows.cmd without packaging.
 
 .PARAMETER Package
-Create the standalone vendor\dist\studio\QiMou application directory.
+Build the local version and vendor\dist\studio\QiMou without ZIP or setup.exe.
+
+.PARAMETER Installer
+Explicitly select the default full build, including ZIP and Inno Setup installer.
+Implies -Package. The compiler is downloaded to vendor\toolchain and verified
+against its pinned SHA-256 on first use; set JIEQI_ISCC to use another ISCC.exe.
+
+.PARAMETER InstallerOutput
+Output directory for setup.exe. Defaults to vendor\dist\installer. Relative
+paths are resolved from the repository root.
+
+.PARAMETER RefreshDeps
+Run pip install and npm ci even when the dependency manifests have not changed.
 
 .PARAMETER Clean
 Remove compiled outputs and previous packages before building. Downloaded assets,
 virtual environments and node_modules are kept.
 
 .PARAMETER SkipTests
-Skip the Python and Node.js tests. With -Package, also skip the packaged WebView2
+Skip the Python and Node.js tests. When packaging, also skip the WebView2
 rendering check.
 
 .PARAMETER Jobs
-Parallel compile jobs. 0 selects up to 8 jobs automatically.
+Parallel compile jobs. 0 uses all logical processors automatically (up to 64).
 
 .PARAMETER DistPath
 Package output directory. Relative paths are resolved from the repository root.
 #>
 [CmdletBinding()]
 param(
+    [switch]$SourceOnly,
     [switch]$Package,
+    [switch]$Installer,
     [switch]$Clean,
     [switch]$SkipTests,
+    [switch]$RefreshDeps,
     [ValidateRange(0, 64)]
     [int]$Jobs = 0,
-    [string]$DistPath = 'vendor\dist\studio'
+    [string]$DistPath = 'vendor\dist\studio',
+    [string]$InstallerOutput = 'vendor\dist\installer'
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+
+# A .cmd launched from PowerShell 7 can pass incompatible modules to Windows
+# PowerShell 5.1. Prefer this host's own utility module (including Get-FileHash).
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+}
+
+if ($SourceOnly -and ($Package -or $Installer)) {
+    throw '-SourceOnly cannot be combined with -Package or -Installer.'
+}
+$buildRelease = !$SourceOnly -and ($Installer -or !$Package)
+$launcher = Join-Path $PSScriptRoot 'start-windows.cmd'
 
 $Root = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $Vendor = Join-Path $Root 'vendor'
@@ -50,6 +82,10 @@ $NodeArchive = "vendor\node-v$NodeVersion-win-x64.zip"
 $NodeFolder = "vendor\toolchain\node-v$NodeVersion-win-x64"
 $NpmSha256 = '585f95094ee5cb2788ee11d90f2a518a7c9ef6e083fa141d0b63ca3383675a20'
 $NpmUrl = 'https://registry.npmjs.org/npm/-/npm-11.6.2.tgz'
+$InnoVersion = '7.1.1'
+$InnoSha256 = '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0'
+$InnoInstallerRelative = "vendor\toolchain\innosetup\innosetup-$InnoVersion-x64.exe"
+$InnoUrl = "https://github.com/jrsoftware/issrc/releases/download/is-$($InnoVersion.Replace('.', '_'))/innosetup-$InnoVersion-x64.exe"
 
 $script:StartedAt = Get-Date
 $script:LogPath = $null
@@ -61,6 +97,18 @@ $script:CurlExe = $null
 $script:TarExe = $null
 $script:NodeExe = $null
 $script:NpmCli = $null
+$script:ArtifactPath = $null
+$script:PortablePath = $null
+$script:PortableSha256 = $null
+$script:InstallerPath = $null
+$script:InstallerSha256 = $null
+
+function Write-ReleaseChecksum {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$Path.sha256" -Value ("{0}  {1}" -f $hash, (Split-Path -Leaf $Path)) -Encoding ASCII
+    return $hash
+}
 
 function Write-Stage {
     param([Parameter(Mandatory = $true)][string]$Title)
@@ -122,6 +170,31 @@ function Test-Sha256 {
     return ($actual -ieq $Expected)
 }
 
+function Get-AssetDownloadUrls {
+    param([Parameter(Mandatory = $true)][string]$Url)
+    $urls = @($Url)
+    # Some networks block or throttle raw.githubusercontent.com, huggingface.co
+    # and GitHub releases. These public mirrors are tried after the pinned
+    # origin by default (or first with JIEQI_PREFER_MIRRORS=1); every result
+    # still has to match the SHA-256 pin before it is accepted.
+    if ($Url -match '^https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$') {
+        $urls += ('https://gh-proxy.org/{0}' -f $Url)
+        $urls += ('https://gh-proxy.com/{0}' -f $Url)
+        $urls += ('https://ghproxy.net/{0}' -f $Url)
+        $urls += ('https://cdn.jsdelivr.net/gh/{0}/{1}@{2}/{3}' -f $Matches[1], $Matches[2], $Matches[3], $Matches[4])
+    } elseif ($Url -match '^https?://huggingface\.co/(.+)$') {
+        $urls += ('https://hf-mirror.com/{0}' -f $Matches[1])
+    } elseif ($Url -match '^https://github\.com/[^/]+/[^/]+/releases/download/') {
+        $urls += ('https://gh-proxy.org/{0}' -f $Url)
+        $urls += ('https://gh-proxy.com/{0}' -f $Url)
+        $urls += ('https://ghproxy.net/{0}' -f $Url)
+    }
+    if ($urls.Count -gt 1 -and $env:JIEQI_PREFER_MIRRORS -eq '1') {
+        $urls = @($urls[1..($urls.Count - 1)] + $urls[0])
+    }
+    return $urls
+}
+
 function Get-VerifiedAsset {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -143,15 +216,46 @@ function Get-VerifiedAsset {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
     $part = "$full.part"
-    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
-    try {
-        Invoke-Native -FilePath $script:CurlExe -ArgumentList @(
-            '-fL', '--silent', '--show-error', '--retry', '3', '--retry-delay', '2',
-            '--connect-timeout', '20', '--max-time', '1800', '-o', $part, $Url
-        ) -Activity ("Download {0}" -f $Path) -Hint ("URL: {0}" -f $Url)
-    } catch {
-        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
-        throw
+    $urls = @(Get-AssetDownloadUrls -Url $Url)
+    $curlCode = -1
+    for ($i = 0; $i -lt $urls.Count; $i++) {
+        $currentUrl = $urls[$i]
+        $hasFallback = $i -lt ($urls.Count - 1)
+        $resume = (Test-Path -LiteralPath $part -PathType Leaf) -and ((Get-Item -LiteralPath $part).Length -gt 0)
+        $baseArgs = @(
+            '-fL', '--progress-bar', '--retry', '5', '--retry-delay', '2',
+            '--connect-timeout', '20', '--max-time', '1800',
+            '--speed-limit', '1024', '--speed-time', '30'
+        )
+        if ($hasFallback) {
+            # Fail over quickly when the original host is unreachable; the
+            # fallback attempt still gets the full retry budget below.
+            $baseArgs[3] = '1'
+            $baseArgs[7] = '8'
+        }
+        if ($resume) {
+            Write-Host ("Resuming {0} from {1:N1} MiB; interrupted downloads can be resumed by rerunning the build." -f $Path, ((Get-Item -LiteralPath $part).Length / 1MB))
+            $attemptArgs = [string[]]($baseArgs + @('-C', '-'))
+        } else {
+            Write-Host ("Downloading {0}; this can take several minutes on a slow connection." -f $Path)
+            $attemptArgs = [string[]]$baseArgs
+        }
+        Write-Host ("Source: {0}" -f $currentUrl)
+        & $script:CurlExe @attemptArgs -o $part $currentUrl
+        $curlCode = $LASTEXITCODE
+        if ($curlCode -ne 0 -and $resume) {
+            Write-Warning ("Could not resume {0} (curl exit code {1}); restarting this download from zero." -f $Path, $curlCode)
+            if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+            & $script:CurlExe @baseArgs -o $part $currentUrl
+            $curlCode = $LASTEXITCODE
+        }
+        if ($curlCode -eq 0) { break }
+        if ($hasFallback) {
+            Write-Warning ("Download source failed (curl exit code {0}); trying a checksum-verified fallback mirror." -f $curlCode)
+        }
+    }
+    if ($curlCode -ne 0) {
+        throw ("Download failed with exit code {0}. Tried: {1}. Partial data is kept; rerun the build to resume." -f $curlCode, ($urls -join ', '))
     }
     if (!(Test-Sha256 -Path $part -Expected $Sha256)) {
         $actual = if (Test-Path -LiteralPath $part) {
@@ -187,6 +291,30 @@ function Expand-TarIfNeeded {
     if (!(Test-Path -LiteralPath $marker -PathType Leaf)) {
         throw ("{0} extraction did not produce {1}." -f $Label, $MarkerRelative)
     }
+}
+
+function Resolve-InnoSetup {
+    if ($env:JIEQI_ISCC) {
+        if (!(Test-Path -LiteralPath $env:JIEQI_ISCC -PathType Leaf)) {
+            throw ("JIEQI_ISCC does not point to an ISCC.exe file: {0}" -f $env:JIEQI_ISCC)
+        }
+        return (Resolve-Path -LiteralPath $env:JIEQI_ISCC).Path
+    }
+    $vendorCompiler = Join-Path $Vendor 'toolchain\innosetup\app\ISCC.exe'
+    if (Test-Path -LiteralPath $vendorCompiler -PathType Leaf) {
+        return $vendorCompiler
+    }
+    Get-VerifiedAsset -Path $InnoInstallerRelative -Sha256 $InnoSha256 -Url $InnoUrl
+    $setup = Join-Path $Root $InnoInstallerRelative
+    $appDir = Join-Path $Vendor 'toolchain\innosetup\app'
+    Invoke-Native -FilePath $setup -ArgumentList @(
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+        '/CURRENTUSER', '/NOICONS', ("/DIR={0}" -f $appDir)
+    ) -Activity ("Install Inno Setup {0} compiler" -f $InnoVersion) -Hint 'Check network access or set JIEQI_ISCC to an existing ISCC.exe.'
+    if (!(Test-Path -LiteralPath $vendorCompiler -PathType Leaf)) {
+        throw ("Inno Setup {0} was installed but ISCC.exe was not found at {1}." -f $InnoVersion, $vendorCompiler)
+    }
+    return $vendorCompiler
 }
 
 function Test-Python314 {
@@ -322,6 +450,7 @@ function Remove-BuildOutputs {
         'vendor\www',
         'vendor\engines',
         'vendor\dist\studio\QiMou',
+        'vendor\dist\installer',
         'vendor\pack',
         'vendor\QiMou.spec',
         'vendor\PikaJieQi.exe',
@@ -338,6 +467,12 @@ function Remove-BuildOutputs {
             Remove-Item -LiteralPath $full -Recurse -Force
             Write-Host ("Removed {0}" -f $relative)
         }
+    }
+    $studio = Join-Path $Vendor 'dist\studio'
+    if (Test-Path -LiteralPath $studio -PathType Container) {
+        Get-ChildItem -LiteralPath $studio -File -Filter 'QiMou-Portable-*-win64.zip*' |
+            Where-Object { $_.Name -match '^QiMou-Portable-\d+\.\d+\.\d+[\w.-]*-win64\.zip(\.sha256)?$' } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     }
     foreach ($pattern in @('*.obj', '*.o')) {
         $generated = @(Get-ChildItem -LiteralPath $Vendor -File -Filter $pattern -ErrorAction SilentlyContinue)
@@ -385,7 +520,39 @@ function Write-BuildResult {
     if ($script:StageTimings.Count -gt 0) {
         $lines += ('stages=' + ($script:StageTimings -join '; '))
     }
+    if ($Status -eq 'succeeded') { $lines += ('launcher=' + $launcher) }
+    if ($script:PortablePath) {
+        $lines += ('portable=' + $script:PortablePath)
+        $lines += ('portable_sha256=' + $script:PortableSha256)
+    }
+    if ($script:ArtifactPath) {
+        $lines += ('artifact=' + $script:ArtifactPath)
+    }
+    if ($script:InstallerPath) {
+        $lines += ('installer=' + $script:InstallerPath)
+        if ($script:InstallerSha256) {
+            $lines += ('installer_sha256=' + $script:InstallerSha256)
+        }
+    }
     Set-Content -LiteralPath (Join-Path $LogDir 'last-build.txt') -Value $lines -Encoding UTF8
+}
+
+$buildLock = $null
+if (!(Test-Path -LiteralPath $Vendor)) {
+    New-Item -ItemType Directory -Path $Vendor -Force | Out-Null
+}
+try {
+    # Keep the lock file in place; the exclusive file handle, not its
+    # existence, prevents two builds from corrupting the same .part file.
+    $buildLock = [System.IO.File]::Open(
+        (Join-Path $Vendor 'build.lock'),
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+    )
+} catch {
+    Write-Host 'Another build is already running. Wait for it to finish, then retry.' -ForegroundColor Red
+    exit 1
 }
 
 $exitCode = 0
@@ -404,13 +571,15 @@ try {
     }
 
     if ($Jobs -eq 0) {
-        $Jobs = [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount))
+        $Jobs = [Math]::Min(64, [Math]::Max(1, [Environment]::ProcessorCount))
     }
     $env:JIEQI_BUILD_JOBS = [string]$Jobs
 
     Write-Stage 'Check Windows build prerequisites'
     Write-Host ("Repository: {0}" -f $Root)
     Write-Host ("Parallel compile jobs: {0}" -f $Jobs)
+    $target = if ($SourceOnly) { 'Local only' } elseif ($buildRelease) { 'Local + standalone + portable ZIP + installer' } else { 'Local + standalone' }
+    Write-Host ("Build targets: {0}" -f $target)
     $problems = @()
     if ([IntPtr]::Size -ne 8 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         $problems += 'A 64-bit x64 Windows process is required (Windows 10/11 x64).'
@@ -424,9 +593,12 @@ try {
         'windows\build.cmd',
         'windows\build_engines.py',
         'windows\test_windows.py',
-        'windows\package.ps1',
+        'start-windows.cmd',
+        'res\icon.ico',
         'windows\app.py'
     )
+    if (!$SourceOnly) { $requiredFiles += 'windows\package.ps1' }
+    if ($buildRelease) { $requiredFiles += 'windows\installer.iss' }
     foreach ($file in $requiredFiles) {
         if (!(Test-Path -LiteralPath (Join-Path $Root $file) -PathType Leaf)) {
             $problems += ("Required repository file is missing: {0}" -f $file)
@@ -523,13 +695,32 @@ try {
     Write-Stage 'Install Python and web dependencies'
     $python = Initialize-PythonEnvironment -BasePython $basePython
     $requirements = Join-Path $Root 'windows\requirements.txt'
-    Invoke-Native -FilePath $python -ArgumentList @('-m', 'pip', 'install', '--disable-pip-version-check', '--retries', '3', '--timeout', '60', '-r', $requirements) -Activity 'Install pinned Python dependencies' -Hint 'Check network access and the pip index configuration.'
+    $requirementsHash = (Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash
+    $pythonStamp = Join-Path $Vendor '.python-deps.sha256'
+    $reusePython = !$RefreshDeps -and (Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $pythonStamp) -and ((Get-Content -LiteralPath $pythonStamp -Raw).Trim() -eq $requirementsHash)
+    if ($reusePython) {
+        Write-Host 'Python dependencies unchanged; reusing vendor\venv.'
+    } else {
+        Invoke-Native -FilePath $python -ArgumentList @('-m', 'pip', 'install', '--disable-pip-version-check', '--retries', '3', '--timeout', '60', '-r', $requirements) -Activity 'Install pinned Python dependencies' -Hint 'Check network access and the pip index configuration.'
+        Set-Content -LiteralPath $pythonStamp -Value $requirementsHash -Encoding ASCII
+    }
 
-    Push-Location -LiteralPath (Join-Path $Root 'gui')
-    try {
-        Invoke-Native -FilePath $script:NodeExe -ArgumentList @($script:NpmCli, 'ci', '--no-audit', '--no-fund') -Activity 'Install pinned web dependencies (npm ci)' -Hint 'Check network access, proxy settings and the npm registry.'
-    } finally {
-        Pop-Location
+    $packageJson = Join-Path $Root 'gui\package.json'
+    $packageLock = Join-Path $Root 'gui\package-lock.json'
+    $npmHash = (Get-FileHash -LiteralPath $packageJson -Algorithm SHA256).Hash + ':' + (Get-FileHash -LiteralPath $packageLock -Algorithm SHA256).Hash
+    $nodeStamp = Join-Path $Vendor '.node-deps.sha256'
+    $vite = Join-Path $Root 'gui\node_modules\vite\bin\vite.js'
+    $reuseNode = !$RefreshDeps -and (Test-Path -LiteralPath $vite) -and (Test-Path -LiteralPath $nodeStamp) -and ((Get-Content -LiteralPath $nodeStamp -Raw).Trim() -eq $npmHash)
+    if ($reuseNode) {
+        Write-Host 'Web dependencies unchanged; reusing gui\node_modules.'
+    } else {
+        Push-Location -LiteralPath (Join-Path $Root 'gui')
+        try {
+            Invoke-Native -FilePath $script:NodeExe -ArgumentList @($script:NpmCli, 'ci', '--no-audit', '--no-fund') -Activity 'Install pinned web dependencies (npm ci)' -Hint 'Check network access, proxy settings and the npm registry.'
+        } finally {
+            Pop-Location
+        }
+        Set-Content -LiteralPath $nodeStamp -Value $npmHash -Encoding ASCII
     }
 
     Write-Stage 'Build Windows host and capture reader'
@@ -539,7 +730,6 @@ try {
     Invoke-Native -FilePath $python -ArgumentList @('-X', 'utf8', (Join-Path $Root 'windows\build_engines.py')) -Activity 'Build engines and unpack pinned Windows releases' -Hint 'The failing engine log is in vendor\<Engine>.log.'
 
     Write-Stage 'Build Studio web interface'
-    $vite = Join-Path $Root 'gui\node_modules\vite\bin\vite.js'
     $www = Join-Path $Root 'vendor\www'
     Push-Location -LiteralPath (Join-Path $Root 'gui')
     try {
@@ -569,7 +759,8 @@ try {
     }
 
     $artifactPath = $null
-    if ($Package) {
+    $installerPath = $null
+    if (!$SourceOnly) {
         Write-Stage 'Create standalone Windows package'
         if ([System.IO.Path]::IsPathRooted($DistPath)) {
             $distFull = [System.IO.Path]::GetFullPath($DistPath)
@@ -584,6 +775,49 @@ try {
         if (!(Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
             throw ("Packaging completed without producing {0}." -f $artifactPath)
         }
+        $script:ArtifactPath = $artifactPath
+    }
+    if ($buildRelease) {
+        Write-Stage 'Create portable Windows ZIP'
+        $appVersion = [string]((Get-Content -LiteralPath (Join-Path $Root 'gui\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version)
+        if ($appVersion -notmatch '^\d+\.\d+\.\d+') {
+            throw ("gui\package.json has an invalid installer version: {0}" -f $appVersion)
+        }
+        $portable = Join-Path $distFull ("QiMou-Portable-{0}-win64.zip" -f $appVersion)
+        $tempZip = "$portable.$PID.tmp"
+        try {
+            Invoke-Native -FilePath $python -ArgumentList @('-m', 'zipfile', '-c', $tempZip, (Join-Path $distFull 'QiMou')) -Activity 'Archive the complete standalone directory'
+            Move-Item -LiteralPath $tempZip -Destination $portable -Force
+        } finally {
+            if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force }
+        }
+        $script:PortableSha256 = Write-ReleaseChecksum -Path $portable
+        $script:PortablePath = $portable
+
+        Write-Stage 'Create Windows installer (setup.exe)'
+        $iscc = Resolve-InnoSetup
+        if ([System.IO.Path]::IsPathRooted($InstallerOutput)) {
+            $installerDir = [System.IO.Path]::GetFullPath($InstallerOutput)
+        } else {
+            $installerDir = [System.IO.Path]::GetFullPath((Join-Path $Root $InstallerOutput))
+        }
+        if (!(Test-Path -LiteralPath $installerDir)) {
+            New-Item -ItemType Directory -Path $installerDir -Force | Out-Null
+        }
+        $isccArgs = [string[]]@(
+            ("/DMyAppVersion={0}" -f $appVersion),
+            ("/DMySourceDir={0}" -f (Join-Path $distFull 'QiMou')),
+            ("/DMyOutputDir={0}" -f $installerDir),
+            ("/DMyIconFile={0}" -f (Join-Path $Root 'res\icon.ico')),
+            (Join-Path $Root 'windows\installer.iss')
+        )
+        Invoke-Native -FilePath $iscc -ArgumentList $isccArgs -Activity ("Compile QiMou {0} setup.exe with Inno Setup" -f $appVersion) -Hint 'Inspect the ISCC output above for the installer script line that failed.'
+        $installerPath = Join-Path $installerDir ("QiMou-Setup-{0}-win64.exe" -f $appVersion)
+        if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+            throw ("Installer compilation completed without producing {0}." -f $installerPath)
+        }
+        $script:InstallerPath = $installerPath
+        $script:InstallerSha256 = Write-ReleaseChecksum -Path $installerPath
     }
 
     $elapsed = (Get-Date) - $script:StartedAt
@@ -591,12 +825,12 @@ try {
     Write-Host ''
     Write-Host ("BUILD SUCCEEDED in {0:N1}s" -f $elapsed.TotalSeconds) -ForegroundColor Green
     foreach ($timing in $script:StageTimings) { Write-Host ("  {0}" -f $timing) }
-    if ($Package) {
-        Write-Host ("Standalone application: {0}" -f $artifactPath)
-        Write-Host ("Keep the entire folder next to {0}; run QiMou.exe from there." -f 'QiMou.exe')
-    } else {
-        Write-Host ("Source build ready. Launch it with: {0}" -f (Join-Path $Root 'start-windows.cmd'))
-        Write-Host 'Use -Package to also create a standalone application directory.'
+    Write-Host ("Local testing: {0}" -f $launcher)
+    if ($artifactPath) { Write-Host ("Standalone application: {0}" -f $artifactPath) }
+    if ($buildRelease) {
+        Write-Host ("Portable ZIP: {0}" -f $script:PortablePath)
+        Write-Host ("Windows installer: {0}" -f $installerPath)
+        Write-Host 'Each release file has a matching .sha256 checksum.'
     }
     Write-BuildResult -Status 'succeeded' -Message 'Build completed.' -ExitCode 0
     Write-Host ("Build log: {0}" -f $script:LogPath)
@@ -619,6 +853,10 @@ try {
     if ($script:LogPath) { Write-Host ("Build log: {0}" -f $script:LogPath) }
     Write-Host ("Last result: {0}" -f (Join-Path $LogDir 'last-build.txt'))
 } finally {
+    if ($null -ne $buildLock) {
+        $buildLock.Dispose()
+        $buildLock = $null
+    }
     if ($script:TranscriptStarted) {
         try { Stop-Transcript | Out-Null } catch { }
     }

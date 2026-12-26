@@ -255,6 +255,13 @@ typedef void (^Reply)(id,NSString *);
         [window setFrame:frame display:NO];
     }
     WKWebViewConfiguration *cfg=[WKWebViewConfiguration new];
+    // WebKit 可能只报告部分逻辑核。仅向随应用加载的本地主页提供两个资源上限所需的数值。
+    NSProcessInfo *host=NSProcessInfo.processInfo;
+    NSString *capacity=[NSString stringWithFormat:
+        @"if(location.protocol==='file:')Object.defineProperty(window,'qiMouHardware',{value:Object.freeze({processors:%lu,memoryMB:%llu})});",
+        (unsigned long)host.processorCount,(unsigned long long)(host.physicalMemory/1048576)];
+    [cfg.userContentController addUserScript:[[WKUserScript alloc]initWithSource:capacity
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     // 在游戏窗口获得焦点时仍要处理落子事件，禁止 WebKit 暂停后台页面的消息调度。
     cfg.preferences.inactiveSchedulingPolicy=WKInactiveSchedulingPolicyNone;
     [cfg.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"native"];
@@ -806,7 +813,7 @@ typedef void (^Reply)(id,NSString *);
     else if([op isEqual:@"reader"]){
         NSInteger next=[a[@"skin"] integerValue];
         NSInteger hz=[a[@"hz"] integerValue];
-        if(next<0||next>3||!(hz==6||hz==10||hz==12)){reply(nil,@"识别方案不受支持");return;}
+        if(next<0||next>3||hz<6||hz>12){reply(nil,@"识别方案不受支持");return;}
         if(skin!=next || streamRate!=hz){
             [self cancelMove:@"识别参数已变化"];
             ++version;[self finishWindowFrame:NULL time:0];

@@ -2,6 +2,7 @@ import { bound, parseOption, rankLines } from './thinking.js'
 import { reactive } from 'vue'
 import { selectedModel } from './models.js'
 import { toFen, legal, moves, parseMove, validate } from './position.js'
+import { MAX_DEPTH, MAX_PV, engineResources } from './hardware.js'
 
 export { labelScore } from '../scoreView.js'
 export function parseProgress(text) {
@@ -78,6 +79,7 @@ export function createEngine(native, prefs, events = {}) {
     restarts: 0,
     options: [],
     threads: 0,
+    hash: 0,
     ...emptyResult(),
   })
   let session = '',
@@ -234,25 +236,25 @@ export function createEngine(native, prefs, events = {}) {
         if (session === id) fault(e.message || String(e))
       })
   }
+  function resources(background = false) {
+    return engineResources(prefs, ui.model, ui.options, {
+      background,
+      thermal: events.threadLimit?.(),
+      secondary: !!events.secondary,
+    })
+  }
   function threads(background = false) {
-    const count = ui.model === 'eleeye' ? 1 : bound(prefs.threads, 1, 8, 2)
-    const limit = bound(events.threadLimit?.(), 1, 8, 8)
-    const target = Math.min(
-      count,
-      limit,
-      background ? bound(prefs.backgroundThreads, 1, 8, 1) : 8,
-    )
+    const target = resources(background).threads
     if (currentThreads !== target) {
-      const option = ui.options.find((o) => o.name === 'Threads')
-      const actual = option ? Math.min(target, option.max || target) : target
-      if (ui.model !== 'eleeye') send('setoption name Threads value ' + actual)
+      if (ui.model !== 'eleeye') send('setoption name Threads value ' + target)
       currentThreads = target
-      ui.threads = actual
+      ui.threads = target
     }
   }
   function configure() {
     threads()
-    send('setoption name Hash value ' + bound(prefs.hash, 16, 512, 64))
+    ui.hash = resources().hash
+    send('setoption name Hash value ' + ui.hash)
     // 只允许已由当前引擎声明的数值与布尔参数，禁止从偏好中拼接协议命令或文件路径。
     for (const opt of ui.options) {
       if (!editableOption(opt)) continue
@@ -391,6 +393,33 @@ export function createEngine(native, prefs, events = {}) {
     }
     finishTimer = setTimeout(fire, Math.max(0, Math.ceil(end - now())))
   }
+  // 本地局面库命中时直接发布一个完整结果，不发送 position / go。
+  // 缓存只用于展示，既不创建走棋凭据也不改变引擎正在握手的状态。
+  function present(p, result) {
+    if (
+      closed ||
+      !result?.move ||
+      !Array.isArray(result.pv) ||
+      !result.pv.length
+    )
+      return
+    cancel(true)
+    if (active || stopping) {
+      retire()
+      active = null
+      ++gen
+    }
+    ui.phase = 'ready'
+    ui.stage = 'cached'
+    ui.fen = toFen(p)
+    ui.best = result.move
+    ui.pv = result.pv
+    ui.detail = ''
+    ui.elapsedMs = 0
+    ui.goal = 0
+    Object.assign(ui.progress, { depth: 0, nodes: 0, time: 0, nps: 0 })
+    log('★ 本地局面库命中 ' + result.move)
+  }
   function pump() {
     if (!queued || active || closed) return
     if (
@@ -413,7 +442,7 @@ export function createEngine(native, prefs, events = {}) {
       fen = toFen(p)
     const multi = selectedModel(p.variant, prefs).multi
     const ms = bound(q.ms, 100, 120000, 900),
-      depth = bound(q.depth, 1, 48, 16)
+      depth = bound(q.depth, 1, MAX_DEPTH, 16)
     const limit =
       q.mode === 'infinite'
         ? 'infinite'
@@ -456,7 +485,11 @@ export function createEngine(native, prefs, events = {}) {
     })
     if (job.newGame && first) send('ucinewgame')
     threads(role === 'forecast' || role === 'scout')
-    const n = multi ? bound(q.pv, 1, 5, 1) : 1
+    const declared = ui.options.find((o) => o.name === 'MultiPV')?.max
+    const n = multi
+      ? bound(q.pv, 1, Math.min(MAX_PV, declared || MAX_PV), 1)
+      : 1
+    job.pvCount = n
     if (multi) send('setoption name MultiPV value ' + n)
     send('position fen ' + (q.engineFen || fen))
     const target = q.only
@@ -714,7 +747,7 @@ export function createEngine(native, prefs, events = {}) {
     if (
       !entry ||
       entry.rank < 1 ||
-      entry.rank > 5 ||
+      entry.rank > MAX_PV ||
       entry.bound ||
       !entry.pv.length ||
       !legal(job.p, ...parseMove(entry.pv[0]))
@@ -727,9 +760,7 @@ export function createEngine(native, prefs, events = {}) {
     const layer = job.layers.get(entry.depth)
     layer[entry.rank - 1] = entry
     if (job.layers.size > 5) job.layers.delete(job.layers.keys().next().value)
-    const n = selectedModel(job.p.variant, prefs).multi
-      ? bound(job.settings.pv, 1, 5, 1)
-      : 1
+    const n = job.pvCount || 1
     const full =
       layer.length >= n &&
       Array.from({ length: n }, (_, i) => !!layer[i]).every(Boolean)
@@ -882,6 +913,7 @@ export function createEngine(native, prefs, events = {}) {
     search,
     cancel,
     finishNow,
+    present,
     close,
     clearResult,
     promote,

@@ -65,6 +65,22 @@ static NSDictionary *scanFrame(Detector &det,CGImageRef img,CGRect manual,NSInte
     // 保留二次裁剪在整帧中的偏移，以便还原投屏的实际交点坐标。
     NSMutableDictionary *frame=[@{@"jj":jj?:@{},@"source":@[@(rect.origin.x),@(rect.origin.y),@(w),@(h)],
         @"outline":@[],@"boxes":boxes,@"grid":@[@(grid.origin.x),@(grid.origin.y),@(grid.size.width),@(grid.size.height)]} mutableCopy];
+    NSArray *fit=jj[@"fit"];
+    if(fit.count==4 && [jj[@"solid"] intValue]>=3){
+        double x=rect.origin.x+[fit[0] doubleValue],y=rect.origin.y+[fit[1] doubleValue];
+        double dx=[fit[2] doubleValue],dy=[fit[3] doubleValue];
+        double start=floor(y+9.7*dy),end=std::min(double(h),ceil(y+11.25*dy));
+        if(dx>=24 && dy>=24 && start>=0 && start<end){
+            CGImageRef strip=CGImageCreateWithImageInRect(img,CGRectMake(0,start,w,end-start));
+            if(strip){
+                auto counts=JJ::readTray(JJ::Raster(strip),x,y-start,dx,dy);
+                CGImageRelease(strip);
+                NSMutableArray *tray=[NSMutableArray array];
+                for(int count:counts)[tray addObject:@(count)];
+                frame[@"trayCounts"]=tray;
+            }
+        }
+    }
     if(!standard || weak){
         NSArray *rough=det.predict(crop,true);
         NSDictionary *generic=@{@"boxes":det.classify(crop,boxes,rough,grid),@"outline":rough};

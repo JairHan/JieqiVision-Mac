@@ -64,6 +64,34 @@ class Tests(unittest.TestCase):
         item = next(detector.classify(image, [[6, .7, 72, 72, 70, 70]], [], frame["grid"]))
         self.assertEqual(len(item[8]), 7)
 
+    def test_capture_tray(self):
+        # 两排小棋子与棋盘共用模板，首格叠放两兵。
+        image = Image.new("RGB", (720, 920), (80, 120, 85))
+        image.paste(fixture())
+        raw = (ROOT / "JJWeights.hpp").read_text("utf8").split("[324]=")[1]
+        weights = np.array(re.findall(r"\d+", raw), int).reshape(16, 18, 18)
+        for slot, k in enumerate([6, 2, 3, 6, 1, 1, 4]):
+            x = round(72+72*(.731*(slot % 6)-.16))
+            y = round(72+72*(10.12+.745*(slot // 6)))
+            g = weights[k]
+            rgb = np.stack([np.full_like(g, 250), g, np.maximum(g-60, 0)], axis=2)
+            image.paste(Image.fromarray(rgb.astype("uint8")).resize((38, 38)), (x-19, y-19))
+            if not slot:
+                image.paste((185, 20, 35), (x+10, y-22, x+23, y-9))
+        detector = Detector()
+        frame = detector.scan(image, [.1, 72/920, .8, 648/920])
+        self.assertEqual(frame["tray"], [0, 2, 1, 1, 1, 0, 3, 0] + [0]*8)
+        self.assertEqual(frame["jj"]["solid"], 32)
+        # 吃暗后的黑棋会被绿色遮罩压暗，红通道不再比绿通道亮。
+        image.paste((80, 120, 85), (0, 775, 720, 920))
+        for slot, k in enumerate([14, 12, 10]):
+            g = weights[k] * .4 + 35
+            rgb = np.stack([g-5, g, g*.7], axis=2)
+            icon = Image.fromarray(rgb.astype("uint8")).resize((38, 38))
+            image.paste(icon, (round(72+72*(.731*slot-.16))-19, 782))
+        frame = detector.scan(image, [.1, 72/920, .8, 648/920])
+        self.assertEqual(frame["tray"], [0]*8 + [0, 0, 1, 0, 1, 0, 1, 0])
+
     def test_dark_ring_and_edge_glow(self):
         image = fixture()
         x = round(72 + 72 * (4 + 4 * (1 - .003 * 4.5)))

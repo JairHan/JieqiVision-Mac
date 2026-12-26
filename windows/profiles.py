@@ -51,7 +51,7 @@ class Profile:
             if cmd == "ucinewgame":
                 return "setoption newgame"
             if cmd.startswith("setoption name Hash value "):
-                return "setoption hashsize " + str(max(16, min(512, int(cmd.split()[-1]))))
+                return "setoption hashsize " + str(max(16, min(1024, int(cmd.split()[-1]))))
             if cmd.startswith("setoption "):
                 return ""
             if cmd.startswith("go movetime "):

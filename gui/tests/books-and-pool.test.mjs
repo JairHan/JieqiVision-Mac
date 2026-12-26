@@ -22,10 +22,33 @@ import {
   poolLabel,
   removedInHistory,
 } from '../src/studio/inventory.js'
-import { documentFor, recordMoves } from '../src/studio/notation.js'
+import { documentFor, recordMoves, stateOf } from '../src/studio/notation.js'
+import { CaptureTray } from '../src/studio/captureTray.js'
 import { perspectiveOf } from '../src/studio/records.js'
 
 const p = initial('xiangqi')
+test('同一枚暗马同时命中双侧库存与下方增量识别，补记棋谱只扣一次', () => {
+  const start = initial('jieqi'),
+    doc = documentFor(start)
+  const tray = new CaptureTray()
+  const counts = Array(16).fill(0)
+  tray.observe(doc, 0, 'start', start.cells, false, counts)
+  const after = advance(start, 'h2h9', 'R')
+  recordMoves(doc, [{ uci: 'h2h9', reveal: 'R', taken: 'x', after }], 'link')
+  tray.observe(doc, 0, 'move', after.cells, false, counts)
+  const facts = parseTray({ bottom: [[3, 964, 351, true]] }, false)
+  const fixed = reconcilePool(after, facts, removedInHistory(doc))
+  doc.nodes[1].fen = toFen(fixed.p)
+  const next = counts.slice()
+  next[11] = 1
+  for (let i = 0; i < 3; i++)
+    tray.observe(doc, 1, 'same', after.cells, false, next)
+  const actual = stateOf(doc)
+  assert.equal(doc.nodes[1].capture, 'n')
+  assert.equal(actual.captured.n, 1)
+  assert.equal(actual.pool.n, 1)
+  assert(!reconcilePool(actual, facts, removedInHistory(doc)).changed)
+})
 test('XQB 1 与作者公开的两个样本索引一致，反向换色和镜像后返回实际坐标', () => {
   const q = dbQuery(p)
   assert.equal(

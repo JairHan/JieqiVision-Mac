@@ -2,13 +2,15 @@ param([string]$DistPath = 'vendor/dist/studio', [switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 $python = 'vendor\venv\Scripts\python.exe'
-& $python -m pip install pyinstaller==6.22.3
+$icon = (Resolve-Path 'res\icon.ico').Path
+& $python -m pip install --disable-pip-version-check pyinstaller==6.22.3
 if ($LASTEXITCODE) { throw 'PyInstaller installation failed' }
 & $python -m PyInstaller --noconfirm --windowed --onedir --name QiMou `
     --specpath vendor --workpath vendor/pack --distpath $DistPath `
     --collect-data webview --collect-binaries onnxruntime `
     --add-data 'www;www' --add-data 'engines;engines' --add-data '*.onnx;.' `
-    --add-binary 'reader.dll;.' --add-data 'PikaJieQi.exe;.' windows/app.py
+    --add-binary 'reader.dll;.' --add-data 'PikaJieQi.exe;.' `
+    --icon $icon windows/app.py
 if ($LASTEXITCODE) { throw 'Packaging failed' }
 $dest = (Join-Path $DistPath 'QiMou')
 Copy-Item README.md, gui/LICENSE, res/models-license.txt, res/source/Copying.txt, res/source/AUTHORS, res/source/JieqiBox.patch $dest

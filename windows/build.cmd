@@ -4,6 +4,7 @@ for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio
 if not defined VS exit /b 1
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
 set "JOBS=%JIEQI_BUILD_JOBS%"
+if not defined JOBS set "JOBS=%NUMBER_OF_PROCESSORS%"
 if not defined JOBS set "JOBS=6"
 cd /d "%~dp0..\vendor"
 set "SRC=..\res\source\src"

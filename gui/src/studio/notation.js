@@ -5,6 +5,7 @@ import {
   toFen,
   validate,
   side,
+  opp,
   roleAt,
   col,
   row,
@@ -14,6 +15,9 @@ import {
   legal,
   moves,
   advance,
+  choices,
+  keys,
+  darkCount,
   parseMove,
   modeTitle,
 } from './position.js'
@@ -70,7 +74,10 @@ export function append(doc, data) {
   const parent = doc.cursor,
     old = doc.nodes[parent]
   let idx = old.children.find(
-    (n) => doc.nodes[n].move === data.move && doc.nodes[n].fen === data.fen,
+    (n) =>
+      doc.nodes[n].move === data.move &&
+      doc.nodes[n].pair?.uci === data.pair?.uci &&
+      doc.nodes[n].fen === data.fen,
   )
   if (idx === undefined) {
     idx = doc.nodes.length
@@ -88,7 +95,12 @@ export function recordMoves(doc, steps, source = 'manual') {
     const text = notation(p, step.uci, step.reveal)
     if (!step.after) {
       // 翻开的棋种没有出现在可用帧里时合并记录两步，避免制造一个虚假的中间 FEN。
-      pending = { label: text, uci: step.uci }
+      pending = {
+        label: text,
+        uci: step.uci,
+        taken: step.taken || '.',
+        capture: step.capture || '',
+      }
       continue
     }
     const idx = append(doc, {
@@ -107,6 +119,86 @@ export function recordMoves(doc, steps, source = 'manual') {
     pending = null
   }
   return doc.cursor
+}
+// 合并节点的前手和回吃可能各吃一枚。断流只按两端的子数差记账，不编造着法。
+export function capturesAt(doc, id) {
+  const node = doc.nodes[id]
+  if (node.source === 'gap' && node.parent >= 0) {
+    const before = stateOf(doc, node.parent).cells
+    const after = stateOf(doc, id).cells
+    return ['X', 'x'].flatMap((taken) => {
+      const same = (c) => side(c) === side(taken)
+      const lost = before.filter(same).length - after.filter(same).length
+      return Array.from({ length: lost }, () => ({
+        taken,
+        label: '缺步期间被吃',
+      }))
+    })
+  }
+  return [node.pair, node].filter((step) => step?.taken && step.taken !== '.')
+}
+
+// 先翻开、随即被回吃的棋子属于明吃。未看清时仅借一个占位走完两步，
+// 最终恢复该方的候选池；识别到字形后按真实翻子重放，不重复扣除。
+function replayNode(before, node) {
+  if (!node.move) throw Error('后续存在手动调整的局面，请使用“校正暗子池”')
+  if (!node.pair)
+    return advance(before, node.move, node.reveal || '', node.capture || '')
+  const unknown = hidden(node.taken)
+  const face = unknown ? choices(before.pool, before.turn)[0] : node.taken
+  const mid = advance(before, node.pair.uci, face, node.pair.capture || '')
+  if (node.pair.uci.slice(2) !== node.move.slice(2))
+    throw Error('回吃落点不一致')
+  const after = advance(mid, node.move, node.reveal || '')
+  if (unknown && darkCount(after.cells, before.turn))
+    for (const c of keys(before.turn)) after.pool[c] = before.pool[c] || 0
+  return after
+}
+
+// 被吃暗子的身份可由吃子栏或人工补录。修正一个节点后，后续所有分支的
+// 暗子池和已吃记录都需要按新的候选池重新推算；存在无法重放的记录时整体回滚。
+export function changeCapture(doc, nodeId, piece = '') {
+  const source = doc.nodes[nodeId]
+  if (!source || source.parent < 0 || !source.move)
+    throw Error('该记录不能修改被吃暗子')
+  const updated = {
+    ...doc,
+    nodes: doc.nodes.map((node) => ({
+      ...node,
+      children: [...node.children],
+    })),
+  }
+  const node = updated.nodes[nodeId]
+  const before = stateOf(updated, node.parent)
+  if (node.pair) {
+    if (!piece || !before.pool[piece]) throw Error('连走两步的棋子不在暗子池中')
+    if (side(piece) === before.turn && hidden(node.taken)) {
+      node.taken = piece
+      if (node.comment === '连走两步，翻出的暗子立即被吃，身份未知。')
+        node.comment = '连走两步，已从吃子栏识别翻出的棋子。'
+    } else if (side(piece) !== before.turn && hidden(node.pair.taken)) {
+      node.pair = { ...node.pair, capture: piece }
+    } else throw Error('该连走记录没有对应暗子')
+  } else {
+    const [, to] = parseMove(node.move)
+    if (!hidden(before.cells[to])) throw Error('这步没有吃掉暗子')
+    if (
+      piece &&
+      (side(piece) !== opp(before.turn) || !(before.pool[piece] > 0))
+    )
+      throw Error('所选棋子不在可被吃的暗子池中')
+    node.capture = piece || ''
+  }
+  const update = (id) => {
+    const child = updated.nodes[id]
+    const parent = stateOf(updated, child.parent)
+    const fen = toFen(replayNode(parent, child))
+    if (child.fen !== fen) delete child.score
+    child.fen = fen
+    for (const next of child.children) update(next)
+  }
+  update(nodeId)
+  return updated
 }
 export function promote(doc, id) {
   const node = doc.nodes[id]
@@ -450,9 +542,13 @@ export function readDocument(data) {
         item.move = n.move
         for (const f of ['taken', 'reveal', 'capture'])
           item[f] = String(n[f] || '').slice(0, 1)
-        if (n.pair && /^[a-i]\d[a-i]\d$/.test(n.pair.uci))
+        if (i && n.pair && /^[a-i]\d[a-i]\d$/.test(n.pair.uci))
           item.pair = {
             uci: n.pair.uci,
+            taken: readFen(data.nodes[n.parent].fen, data.variant).cells[
+              parseMove(n.pair.uci)[1]
+            ],
+            capture: String(n.pair.capture || '').slice(0, 1),
             label: String(n.pair.label || '').slice(0, 14),
           }
       }

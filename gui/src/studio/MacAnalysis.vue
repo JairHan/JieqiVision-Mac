@@ -246,7 +246,15 @@ function inspect(row) {
               : 'mdi-chart-timeline-variant'
           "
         ></i>
-        {{ forecast ? '改看实盘' : active ? '停止分析' : '开始分析' }}
+        {{
+          forecast
+            ? '改看实盘'
+            : active
+              ? '停止分析'
+              : s.analysisHit
+                ? '重新分析'
+                : '开始分析'
+        }}
       </button>
       <button
         v-if="!u.mode"
@@ -285,10 +293,48 @@ function inspect(row) {
         class="quiet"
         @click="openDialog('settings')"
       >
-        持续 · {{ e.model === 'eleeye' ? 1 : prefs.threads }} 线程
+        {{ s.analysisHit ? '本地局面库' : '持续' }} ·
+        {{ e.threads || (e.model === 'eleeye' ? 1 : prefs.threads) }} 线程
         <i class="mdi mdi-tune-variant"></i>
       </button>
     </div>
+    <section
+      v-if="s.ai === 'off' && !c.armed.value && !s.training && !s.review"
+      class="group"
+    >
+      <div class="row spread">
+        <label class="switch"
+          ><input
+            v-model="prefs.analysisLibrary"
+            type="checkbox"
+            aria-label="本地局面库"
+          /><span></span>本地局面库</label
+        >
+        <span class="smalltext muted">{{ s.analysisCount }} 个局面</span>
+        <button
+          v-if="s.analysisCount"
+          class="textlink"
+          @click="api.clearAnalysisCache"
+        >
+          清空
+        </button>
+      </div>
+      <p v-if="s.analysisHit" class="smalltext good" role="status">
+        命中本地局面库，可点「重新分析」从头计算。
+      </p>
+      <div v-else-if="prefs.analysisLibrary" class="row spread">
+        <span class="smalltext muted">只保存已收束的完整分析</span>
+        <button
+          v-if="
+            e.phase === 'thinking' && e.role === 'read' && !s.analysisFilter
+          "
+          class="textlink"
+          @click="api.forceNow"
+        >
+          收招并保存
+        </button>
+      </div>
+    </section>
     <Material v-if="variant === 'jieqi'" />
     <RunControls v-if="u.mode === 'live'" />
     <section class="group" v-if="!forecast">
@@ -296,7 +342,9 @@ function inspect(row) {
         <h3>{{ active ? '实时变化' : '候选着法' }}</h3>
         <div class="seg tiny">
           <button
-            v-for="n in model.multi ? [1, 2, 3, 5] : [1]"
+            v-for="n in model.multi
+              ? [1, 2, 3, prefs.pv > 3 && prefs.pv !== 5 ? prefs.pv : 5]
+              : [1]"
             :key="n"
             :class="{ on: (model.multi ? prefs.pv : 1) === n }"
             @click="choose(n)"

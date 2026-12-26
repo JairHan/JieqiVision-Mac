@@ -1,5 +1,13 @@
 #include "../JJReader.hpp"
 
+extern "C" __declspec(dllexport) void readTray(const uint8_t *rgba,int w,int h,
+    double x,double y,double dx,double dy,int *counts) noexcept {
+    try {
+        auto tray=JJ::readTray(JJ::Raster(w,h,rgba),x,y,dx,dy);
+        std::copy(tray.begin(),tray.end(),counts);
+    } catch(...) { std::fill_n(counts,16,0); }
+}
+
 extern "C" __declspec(dllexport) int inspect(const uint8_t *rgba,int w,int h,
     const double *boxes,int count,double *grid,int *squares) noexcept {
     try {

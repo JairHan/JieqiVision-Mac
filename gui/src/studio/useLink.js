@@ -10,6 +10,7 @@ import {
 import { native, windows } from '../native'
 import { decode } from '../vision.js'
 import { timePlan } from './thinking.js'
+import { clampInteger } from './hardware.js'
 import { useSeries } from './useSeries.js'
 import { useWindowPlay } from '../useWindowPlay.js'
 import {
@@ -20,6 +21,7 @@ import {
   team,
   modeTitle,
   initial,
+  names,
 } from './position.js'
 import { documentFor, recordMoves, append, prune } from './notation.js'
 import {
@@ -28,6 +30,7 @@ import {
   TrayConsensus,
   removedInHistory,
 } from './inventory.js'
+import { CaptureTray } from './captureTray.js'
 import { Follower, observed } from './continuity.js'
 import { loadValue, saveValue } from './library.js'
 
@@ -563,6 +566,12 @@ export function useLink({
         runSearch()
     }
   }
+  const captureTray = new CaptureTray()
+  // Mac 保留双侧吃子明细。Windows 的识别器直接给出下方 16 个字形计数。
+  function captureCounts(frame) {
+    if (!prefs.autoPool) return null
+    return frame.trayCounts ?? (Array.isArray(frame.tray) ? frame.tray : null)
+  }
   function onFrame(frame) {
     if (
       !ui.mode ||
@@ -696,10 +705,51 @@ export function useLink({
     if (result.kind !== 'wait' || v.uncertain || v.flags?.length)
       sample(frame, v, reason, v.flags || [])
     if (['wait', 'unresolved', 'covered'].includes(result.kind)) {
+      if (
+        ui.mode === 'live' &&
+        result.kind === 'wait' &&
+        !frame.cached &&
+        !v.uncertain
+      )
+        captureTray.preview(captureCounts(frame))
       pending(result.message, frame, v, result.kind)
       return
     }
+    const before = s.doc.cursor
     applyVision(v, result)
+    if (!prefs.autoPool) captureTray.reset()
+    else if (ui.mode === 'live' && variant.value === 'jieqi') {
+      // 起点已发出时不得用迟到的栏位更新替换本手 FEN。跟随器仍可接收真实的下一手。
+      const defer =
+        result.kind === 'same' && (control.posting() || control.expectedMove())
+      const piece = captureTray.observe(
+        s.doc,
+        before,
+        result.kind,
+        pos.value.cells,
+        v.flipped,
+        defer || frame.cached || v.uncertain || v.lifted || v.manualReview
+          ? null
+          : captureCounts(frame),
+      )
+      if (piece) {
+        // 重放棋谱可能已经扣过对应暗子。按库存上限交叉校验，不能再扣一次同一条证据。
+        const fixed = reconcilePool(
+          pos.value,
+          v.trayFacts,
+          removedInHistory(s.doc),
+        )
+        if (fixed.changed) {
+          const node = s.doc.nodes[s.doc.cursor]
+          node.fen = toFen(fixed.p)
+          delete node.score
+        }
+        reanchor(pos.value)
+        persist()
+        event('已识别吃暗 · ' + names[piece])
+        if (!control.expectedMove()) refresh()
+      }
+    }
     if (!windows && !frame.cached && ui.mode === 'live' && actionable.value) {
       control.wake(geometryChanged || signalRestored ? 'ready' : 'frame')
     }
@@ -713,6 +763,7 @@ export function useLink({
     clearWait()
     follower.reset()
     tray.reset()
+    captureTray.reset()
     ui.poolMessage = ''
     ui.poolUpdates = 0
     startingBoard = ''
@@ -823,6 +874,9 @@ export function useLink({
   function replacePosition(p) {
     if (state.value) follower.anchor(p, state.value, ui.known)
     control.off()
+  }
+  function reanchor(p) {
+    if (state.value) follower.anchor(p, state.value, ui.known && !ui.estimated)
   }
   function accept() {
     const v = ui.pending
@@ -1034,7 +1088,7 @@ export function useLink({
     ui.profileClock = item.clock ? timePlan(item.clock) : null
     ui.orientation = item.orientation || 'auto'
     prefs.reader = item.reader
-    prefs.hz = item.hz
+    prefs.hz = clampInteger(item.hz, 6, 12, prefs.hz)
     if (ui.orientation !== 'auto') s.flipped = ui.orientation === 'black'
     control.off()
     const session = ui.session
@@ -1199,6 +1253,7 @@ export function useLink({
     selectTurn,
     accept,
     replacePosition,
+    reanchor,
     pauseForDialog,
     resumeDialog,
     saveProfile,

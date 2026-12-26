@@ -1,4 +1,5 @@
 <script setup>
+import { depthLimitMs } from './analysisPolicy.js'
 import EngineChoice from './EngineChoice.vue'
 import { selectedModel } from './models.js'
 import { inject, computed } from 'vue'
@@ -36,6 +37,7 @@ const {
   showVariation,
   startAi,
   analysePiece,
+  clearAnalysisCache,
 } = inject('studio')
 const ui = link.ui
 const lines = computed(() =>
@@ -75,13 +77,16 @@ const blocked = computed(
         link.series.state.checkingButton)) ||
     result.value,
 )
-const limit = computed(() =>
-  prefs.mode === 'time'
-    ? prefs.ms / 1000 + ' 秒'
-    : prefs.mode === 'depth'
-      ? prefs.depth + ' 层'
-      : '持续分析',
-)
+const limit = computed(() => {
+  if (prefs.mode === 'time') return prefs.ms / 1000 + ' 秒'
+  if (prefs.mode !== 'depth') return '持续分析'
+  const autoMove =
+    link.control.armed.value &&
+    pos.value.turn === link.control.side.value &&
+    !ui.estimated
+  const ms = depthLimitMs(prefs, autoMove)
+  return prefs.depth + ' 层' + (ms ? ' / ' + ms / 1000 + ' 秒' : '')
+})
 const heading = computed(
   () =>
     result.value ||
@@ -177,6 +182,10 @@ function number(n) {
           }}</b></span
         >
       </div>
+      <div v-if="s.analysisHit" class="library-hit" role="status">
+        <i aria-hidden="true" class="mdi mdi-database-check-outline"></i>
+        命中本地局面库，未重新调用引擎
+      </div>
     </section>
     <div
       v-if="e.phase === 'error' || (e.detail && e.phase !== 'ready')"
@@ -206,7 +215,7 @@ function number(n) {
           class="mdi"
           :class="active ? 'mdi-stop-circle-outline' : 'mdi-chart-line'"
         ></i
-        >{{ active ? '停止分析' : '开始分析' }}
+        >{{ active ? '停止分析' : s.analysisHit ? '重新分析' : '开始分析' }}
       </button>
       <button
         v-if="!ui.mode"
@@ -249,7 +258,8 @@ function number(n) {
         /><span></span>分析对手</label
       >
       <button class="quiet" @click="openDialog('settings')">
-        {{ limit }} · {{ e.model === 'eleeye' ? 1 : prefs.threads }} 线程<i
+        {{ limit }} ·
+        {{ e.threads || (e.model === 'eleeye' ? 1 : prefs.threads) }} 线程<i
           aria-hidden="true"
           class="mdi mdi-tune-variant"
         ></i>
@@ -268,7 +278,9 @@ function number(n) {
         <h3>候选着法</h3>
         <div class="seg tiny">
           <button
-            v-for="n in selectedModel(variant, prefs).multi ? [1, 3, 5] : [1]"
+            v-for="n in selectedModel(variant, prefs).multi
+              ? [1, 3, ![1, 3, 5].includes(prefs.pv) ? prefs.pv : 5]
+              : [1]"
             :class="{ on: prefs.pv === n }"
             :key="n"
             @click="setRange(n)"
@@ -341,8 +353,8 @@ function number(n) {
       </div>
     </section>
     <Material />
-    <details class="group analysis-tools">
-      <summary>分析工具</summary>
+    <section class="group analysis-tools">
+      <h3>分析工具</h3>
       <div class="row spread">
         <label class="switch"
           ><input type="checkbox" v-model="prefs.arrows" /><span></span
@@ -353,11 +365,34 @@ function number(n) {
           >预测应手</label
         >
       </div>
+      <div class="row compact spread library-row">
+        <label
+          class="switch"
+          title="开启后，分析完成的推荐会保存到本机；再次遇到相同局面、引擎和搜索限制时直接复用，不调用引擎。"
+        >
+          <input
+            type="checkbox"
+            v-model="prefs.analysisLibrary"
+            aria-label="本地局面库"
+          /><span></span>本地局面库</label
+        >
+        <span class="muted smalltext">{{
+          s.analysisCount ? '已保存 ' + s.analysisCount + ' 个局面' : '尚无缓存'
+        }}</span>
+        <button
+          v-if="s.analysisCount"
+          class="textlink"
+          title="清空全部本地保存的分析结果"
+          @click="clearAnalysisCache"
+        >
+          清空
+        </button>
+      </div>
       <div class="row compact spread">
         <button class="textlink" @click="openDialog('book')">开局库</button>
         <button class="textlink" @click="openDialog('log')">引擎输出</button>
       </div>
-    </details>
+    </section>
   </div>
 </template>
 <style scoped>
@@ -366,5 +401,20 @@ function number(n) {
   gap: 4px;
   flex-wrap: wrap;
   row-gap: 8px;
+}
+.library-hit {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 9px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.library-hit .mdi {
+  font-size: 15px;
+}
+.library-row {
+  margin-top: 8px;
 }
 </style>

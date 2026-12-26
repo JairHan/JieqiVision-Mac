@@ -13,6 +13,8 @@ import {
   side,
   opp,
   team,
+  names,
+  keys,
   homeBack,
   advance,
   drawPiece,
@@ -32,6 +34,7 @@ import {
   lineOf,
   append,
   recordMoves,
+  changeCapture,
   promote,
   prune,
   grade,
@@ -72,7 +75,18 @@ import {
   hit,
 } from './thinking.js'
 import { createEngine } from './engine.js'
-import { isOpponentTurn, ownSideFor } from './analysisPolicy.js'
+import { depthLimitMs, isOpponentTurn, ownSideFor } from './analysisPolicy.js'
+import {
+  analysisKey,
+  clearAnalysis,
+  countAnalysis,
+  makeAnalysisEntry,
+  readAnalysis,
+  storeAnalysis,
+  usableAnalysis,
+} from './analysisLibrary.js'
+import { logicalThreads, numericSettings } from './hardware.js'
+
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
 import { useLab } from './useLab.js'
@@ -98,10 +112,12 @@ export function useStudio() {
       mode: 'time',
       ms: 1100,
       depth: 16,
+      depthSeconds: 10,
       autoDepthMs: 5000,
       pv: 3,
       auto: true,
       analyzeOpponent: false,
+      analysisLibrary: false,
       reviewMs: 450,
       reveal: 'random',
       hz: 12,
@@ -116,6 +132,7 @@ export function useStudio() {
     ...loadPrefs(windows),
   })
   if (!['jieqi', 'xiangqi'].includes(prefs.variant)) prefs.variant = 'jieqi'
+  Object.assign(prefs, numericSettings(prefs))
   const s = reactive({
     compact: false,
     roundPlan: null,
@@ -148,6 +165,7 @@ export function useStudio() {
     editing: null,
     brush: 'R',
     pending: null,
+    captureReview: null,
     preview: null,
     review: null,
     book: loadValue('book', {}),
@@ -162,6 +180,8 @@ export function useStudio() {
     showTools: false,
     playClock: { red: 0, black: 0, active: false, paused: false },
     analysisMode: '',
+    analysisHit: false,
+    analysisCount: 0,
   })
   const pos = computed(() => stateOf(s.doc))
   const current = computed(() => s.doc.nodes[s.doc.cursor])
@@ -219,6 +239,7 @@ export function useStudio() {
     clockBase = 0,
     job = 0,
     reviewId = 0,
+    analysisWriteWarned = false,
     disposed = false
   // 这是当前工作台的状态，不随自动存档或用户偏好恢复。打谱区实际落子、跳步或明确分析才激活。
   let localReady = false
@@ -256,7 +277,11 @@ export function useStudio() {
     trace,
     nativeClock: !windows,
     threadLimit: () =>
-      s.thermal === 'critical' ? 1 : s.thermal === 'serious' ? 2 : 8,
+      s.thermal === 'critical'
+        ? 1
+        : s.thermal === 'serious'
+          ? 2
+          : logicalThreads(),
     ready: () => {
       s.lastEngine = ''
     },
@@ -447,6 +472,7 @@ export function useStudio() {
     s.analysisFilter = false
     engine.cancel(reset, keepResult)
     s.analysisMode = ''
+    s.analysisHit = false
   }
   function stopReview() {
     if (!s.review) return
@@ -463,6 +489,8 @@ export function useStudio() {
     stopReview()
     stopReplay()
     stopSearch()
+    if (s.modal === 'capture') s.modal = ''
+    s.captureReview = null
     s.ai = 'off'
     s.playClock.active = false
     s.preview = null
@@ -479,6 +507,7 @@ export function useStudio() {
       !s.training &&
       !s.review &&
       !s.pending &&
+      !s.captureReview &&
       (!s.preview || s.preview.detached) &&
       !disposed &&
       !link.ui.paused &&
@@ -537,7 +566,49 @@ export function useStudio() {
     )
       saveScore(current.value, e.pv[0])
   }
-  function runSearch(force = false, extra = {}, manual = false) {
+  function rememberAnalysis(key, modelId, variantName, answer) {
+    const entry = makeAnalysisEntry({
+      key,
+      model: modelId,
+      variant: variantName,
+      answer,
+    })
+    if (!entry) return
+    storeAnalysis(entry)
+      .then(() => countAnalysis())
+      .then((count) => {
+        s.analysisCount = count
+      })
+      .catch(() => {
+        if (analysisWriteWarned) return
+        analysisWriteWarned = true
+        notify('本地局面库写入失败，请检查浏览器存储空间', true)
+      })
+  }
+  async function refreshAnalysisCount() {
+    try {
+      s.analysisCount = await countAnalysis()
+    } catch {
+      s.analysisCount = 0
+    }
+  }
+  async function clearAnalysisCache() {
+    try {
+      await clearAnalysis()
+      s.analysisCount = 0
+      if (s.analysisHit) s.analysisMode = ''
+      s.analysisHit = false
+      notify('已清空本地局面库')
+    } catch {
+      notify('无法清空本地局面库', true)
+    }
+  }
+  async function runSearch(
+    force = false,
+    extra = {},
+    manual = false,
+    recompute = false,
+  ) {
     if (!shouldAuto() || link.control.once.value || link.control.expectedMove())
       return
     if (!link.ui.mode) {
@@ -615,9 +686,9 @@ export function useStudio() {
           : readPlan(prefs)
     if (windows && (player || decision) && settings.mode === 'infinite')
       settings.mode = 'time'
-    if (windows && decision)
-      settings.finishMs =
-        settings.mode === 'depth' ? prefs.autoDepthMs : +settings.ms + 1000
+    if (windows && settings.mode === 'depth')
+      settings.finishMs = depthLimitMs(prefs, decision)
+    else if (windows && decision) settings.finishMs = +settings.ms + 1000
     if (windows && player && s.playClock.active)
       settings.ms = Math.min(
         settings.ms,
@@ -636,6 +707,61 @@ export function useStudio() {
     // 本地人机与试走视角只使用行棋者可知的暗吃。实际连线用所执一方的可见局面。
     if (s.ai !== 'off' && p.variant === 'jieqi')
       settings.engineFen = toFen(perspectiveOf(p, p.turn))
+    // 本地局面库只参与独立的分析或本地电脑对局。托管、后台预测和有限制的搜索必须取得
+    // 当前任务的真实引擎回执，否则会绕开步时限制，并使原生层无法核对落子凭据。
+    const cacheable =
+      !extra.only &&
+      !decision &&
+      !link.control.armed.value &&
+      !link.control.arming.value &&
+      !s.training &&
+      !s.review
+    const modelId = model.value.id
+    const cacheKey =
+      cacheable && prefs.analysisLibrary
+        ? analysisKey(p, modelId, {
+            ...settings,
+            resources: [
+              prefs.threads,
+              prefs.hash,
+              prefs.tuning?.[modelId] || {},
+            ],
+          })
+        : ''
+    s.analysisHit = false
+    if (cacheKey && !recompute) {
+      let entry = null
+      try {
+        entry = usableAnalysis(await readAnalysis(cacheKey), {
+          key: cacheKey,
+          p,
+          model: modelId,
+          pv: model.value.multi ? settings.pv : 1,
+        })
+      } catch {
+        // 未开放本机存储或读取失败时，按原来的搜索方案继续。
+      }
+      if (
+        !ok() ||
+        !shouldAuto() ||
+        modelId !== model.value.id ||
+        link.control.armed.value ||
+        link.control.arming.value
+      )
+        return
+      if (entry && prefs.analysisLibrary) {
+        engine.present(p, entry)
+        s.analysisMode = '本地局面库'
+        s.analysisHit = true
+        saveScore(node, entry.pv[0], entry.move)
+        if (player && playerAI()) {
+          aiTimer = setTimeout(() => {
+            if (ok() && playerAI() && shouldAuto()) move(entry.move, 'engine')
+          }, 135)
+        }
+        return
+      }
+    }
     settings.newGame = handId !== doc.id
     handId = doc.id
     engine.search(p, settings).then((answer) => {
@@ -649,6 +775,8 @@ export function useStudio() {
         return
       }
       if (!extra.only) remember(answer, node)
+      if (cacheKey && prefs.analysisLibrary && answer.main)
+        rememberAnalysis(cacheKey, modelId, p.variant, answer)
       if (player && playerAI() && shouldAuto()) {
         aiTimer = setTimeout(() => {
           if (ok() && playerAI() && shouldAuto()) move(answer.move, 'engine')
@@ -908,7 +1036,7 @@ export function useStudio() {
     if (result.value) return notify(result.value)
     if (link.ui.mode && !link.ui.known) return notify('请选择轮到哪方走棋')
     stoppedAt = ''
-    runSearch(true, {}, true)
+    runSearch(true, {}, true, s.analysisHit)
   }
   function forceNow() {
     if (
@@ -917,7 +1045,12 @@ export function useStudio() {
       link.control.expectedMove()
     )
       return
-    if (e.role === 'move' && !windows && link.control.armed.value)
+    if (
+      e.role === 'move' &&
+      !windows &&
+      link.control.armed.value &&
+      link.ui.route !== 'window'
+    )
       link.returnToSource()
     engine.finishNow()
   }
@@ -1135,28 +1268,32 @@ export function useStudio() {
       capture = captured
     const dark = hidden(p.cells[from]),
       eatDark = hidden(p.cells[to])
-    if (
-      (dark || eatDark) &&
-      !s.pending &&
-      prefs.reveal === 'free' &&
-      source === 'manual'
-    ) {
-      s.pending = { uci, source, dark, eatDark, reveal: '', capture: '' }
+    // 同一树节点悔棋重走时保留已经揭晓的事实，不靠反复撤销抽新子。
+    const children = current.value.children.map((id) => s.doc.nodes[id])
+    const rememberedCapture =
+      eatDark && !capture && source === 'manual'
+        ? children.find(
+            (n) => n.move?.slice(2) === uci.slice(2) && p.pool[n.capture],
+          )?.capture || ''
+        : ''
+    const askReveal = dark && prefs.reveal === 'free'
+    if (!s.pending && source === 'manual' && askReveal) {
+      s.pending = {
+        uci,
+        source,
+        reveal: '',
+        capture: rememberedCapture,
+      }
       s.selected = -1
       return
     }
-    // 同一树节点悔棋重走时保留已经揭晓的事实，不靠反复撤销抽新子。
-    const children = current.value.children.map((id) => s.doc.nodes[id])
     if (dark && !reveal)
       reveal =
         children.find(
           (n) => n.move?.slice(0, 2) === uci.slice(0, 2) && p.pool[n.reveal],
         )?.reveal || drawPiece(p.pool, p.turn)
-    if (eatDark && !capture && prefs.reveal === 'random')
-      capture =
-        children.find(
-          (n) => n.move?.slice(2) === uci.slice(2) && p.pool[n.capture],
-        )?.capture || drawPiece(p.pool, opp(p.turn))
+    // 被吃暗子的身份不能靠随机猜测。未识别时保留未知。
+    if (eatDark && !capture) capture = rememberedCapture
     tick()
     if (result.value) return
     const after = advance(p, uci, reveal, capture)
@@ -1181,9 +1318,85 @@ export function useStudio() {
   }
   function acceptFlip() {
     const t = s.pending
-    if (!t || (t.dark && !t.reveal)) return
+    if (!t?.reveal) return
     s.pending = null
     move(t.uci, 'chosen', t.reveal, t.capture)
+  }
+  function reviewCapture(nodeId = s.doc.cursor) {
+    if (
+      s.editing ||
+      s.review ||
+      s.training ||
+      s.pending ||
+      s.preview ||
+      link.control.armed.value ||
+      link.series.state.armed ||
+      s.modal ||
+      s.ai !== 'off' ||
+      variant.value !== 'jieqi'
+    )
+      return false
+    const node = s.doc.nodes[nodeId]
+    if (!node || node.parent < 0 || node.pair || !node.move) return false
+    const before = stateOf(s.doc, node.parent)
+    const [, to] = parseMove(node.move)
+    if (!hidden(before.cells[to]) || !hidden(node.taken)) return false
+    const victim = opp(before.turn)
+    const options = keys(victim)
+      .filter((c) => before.pool[c] > 0)
+      .map((c) => ({ c, n: before.pool[c] }))
+    if (!options.length) return false
+    s.captureReview = {
+      docId: s.doc.id,
+      fen: node.fen,
+      nodeId,
+      piece: node.capture || null,
+      options,
+      side: victim,
+      label: node.label,
+    }
+    s.modal = 'capture'
+    s.showTools = false
+    stopSearch()
+    return true
+  }
+  function confirmCaptureReview() {
+    const review = s.captureReview
+    if (!review || review.piece === null) return
+    if (
+      s.doc.id !== review.docId ||
+      s.doc.nodes[review.nodeId]?.fen !== review.fen ||
+      link.control.armed.value ||
+      link.series.state.armed
+    ) {
+      closeDialog()
+      return notify('原记录已改变，未覆盖棋谱', true)
+    }
+    if (
+      review.piece &&
+      !review.options.some((option) => option.c === review.piece)
+    ) {
+      notify('这个棋子已不在可选暗子池中', true)
+      return
+    }
+    try {
+      const updated = changeCapture(s.doc, review.nodeId, review.piece || '')
+      s.doc.nodes = updated.nodes
+      s.doc.date = Date.now()
+      s.captureReview = null
+      s.modal = ''
+      if (link.ui.mode && link.state.value) link.reanchor(stateOf(s.doc))
+      persist()
+      if (!link.ui.mode) localReady = true
+      refresh()
+      notify(
+        review.piece
+          ? '已确认被吃暗子：' + names[review.piece]
+          : '已将该吃子记录改为未知',
+      )
+    } catch (error) {
+      notify(error.message || String(error), true)
+    }
   }
   let audio
   function tickSound(capture) {
@@ -1623,6 +1836,13 @@ export function useStudio() {
     s.imported = null
     s.showTools = false
     if (was === 'crop' || was === 'pool') link.resumeDialog()
+    if (was === 'capture') {
+      s.captureReview = null
+      if (!s.editing && !s.training) {
+        if (!link.ui.mode) localReady = true
+        refresh()
+      }
+    }
     if (was === 'pool' && !link.ui.mode && !s.editing) refresh()
   }
   function openDialog(name, initialTab = 'settings') {
@@ -1684,6 +1904,8 @@ export function useStudio() {
     s.modal = name
   }
   function applySettings() {
+    Object.assign(s.form, numericSettings(s.form, prefs))
+    if (windows) s.form.gap = Math.max(160, s.form.gap)
     const reader = prefs.reader !== s.form.reader || prefs.hz !== s.form.hz
     const nextModel = selectedModel(variant.value, s.form).id
     const autoChanged = prefs.auto !== s.form.auto
@@ -2223,6 +2445,7 @@ export function useStudio() {
     clockBase = performance.now()
     clockTimer = setInterval(tick, 250)
     link.syncReader()
+    refreshAnalysisCount()
     // 启动时只恢复棋盘，不对初始阵型或上次保留的局面发起搜索。
     engine.standby(variant.value)
   })
@@ -2295,6 +2518,8 @@ export function useStudio() {
     handleSquare,
     move,
     acceptFlip,
+    reviewCapture,
+    confirmCaptureReview,
     step,
     jump,
     replay,
@@ -2330,6 +2555,7 @@ export function useStudio() {
     applySettings,
     changeBranch,
     bookAction,
+    clearAnalysisCache,
     legacy,
     compact,
     exercise,

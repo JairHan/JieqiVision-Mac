@@ -1,6 +1,9 @@
 <script setup>
 import { computed, inject, ref } from 'vue'
+import { logicalThreads, MAX_DEPTH } from './hardware.js'
+import NumberField from './NumberField.vue'
 import { timePlan, describePlan, modes, budgets } from './thinking.js'
+const maxThreads = logicalThreads()
 const { s, variant, notify } = inject('studio')
 const form = computed(() => s.form)
 const name = ref('')
@@ -55,64 +58,55 @@ function save() {
     </div>
     <label v-if="form.mode === 'smart'" class="field"
       >开局用时
-      <span
-        ><input
-          type="number"
-          min="100"
-          max="120000"
-          step="100"
-          v-model.number="form.earlyMs"
-        />
-        毫秒</span
-      ></label
-    >
+      <NumberField
+        v-model="form.earlyMs"
+        label="开局用时"
+        :min="100"
+        :max="120000"
+        unit="ms"
+      />
+    </label>
     <label class="field" v-if="form.mode !== 'depth'"
-      >{{ form.mode === 'smart' ? '中局用时' : '每步思考时间'
-      }}<span
-        ><input
-          type="number"
-          min="100"
-          max="120000"
-          step="100"
-          v-model.number="form.ms"
-        />
-        毫秒</span
-      ></label
-    >
+      >{{ form.mode === 'smart' ? '中局用时' : '每步思考时间' }}
+      <NumberField
+        v-model="form.ms"
+        label="每步思考时间"
+        :min="100"
+        :max="120000"
+        unit="ms"
+      />
+    </label>
     <label v-if="form.mode === 'smart'" class="field"
       >残局用时
-      <span
-        ><input
-          type="number"
-          min="100"
-          max="120000"
-          step="100"
-          v-model.number="form.endMs"
-        />
-        毫秒</span
-      ></label
-    >
+      <NumberField
+        v-model="form.endMs"
+        label="残局用时"
+        :min="100"
+        :max="120000"
+        unit="ms"
+      />
+    </label>
     <template v-if="form.mode === 'depth'">
       <label class="field"
         >搜索深度
-        <span
-          ><input type="number" min="1" max="48" v-model.number="form.depth" />
-          层</span
-        ></label
-      >
+        <NumberField
+          v-model="form.depth"
+          label="搜索深度"
+          :min="1"
+          :max="MAX_DEPTH"
+          unit="层"
+        />
+      </label>
       <label class="field"
         >保护上限
-        <span
-          ><input
-            type="number"
-            min="200"
-            max="120000"
-            step="100"
-            v-model.number="form.autoDepthMs"
-          />
-          毫秒</span
-        ></label
-      >
+        <NumberField
+          v-model="form.autoDepthMs"
+          label="保护上限"
+          :min="200"
+          :max="120000"
+          unit="ms"
+        />
+      </label>
     </template>
     <p class="smalltext muted">
       {{
@@ -127,17 +121,15 @@ function save() {
       }}
     </p>
     <label class="field"
-      >最早允许选子<span
-        ><input
-          type="number"
-          min="0"
-          max="30000"
-          step="100"
-          v-model.number="form.minMs"
-        />
-        毫秒</span
-      ></label
-    >
+      >最早允许选子
+      <NumberField
+        v-model="form.minMs"
+        label="最早允许选子"
+        :min="0"
+        :max="30000"
+        unit="ms"
+      />
+    </label>
     <p class="smalltext muted">
       从本手开始算起，和思考时间取较晚者。0
       表示不额外等待。选子与落子的间隔可在「连线」中设置。
@@ -154,11 +146,17 @@ function save() {
         <option :value="false">仍按正常步时</option>
       </select>
     </div>
-    <label v-if="form.background" class="field"
-      >后台线程上限<select v-model.number="form.backgroundThreads">
-        <option v-for="n in 8" :value="n" :key="n">{{ n }} 线程</option>
-      </select></label
-    >
+    <label v-if="form.background" class="field">
+      后台线程上限
+      <NumberField
+        v-model="form.backgroundThreads"
+        label="后台线程上限"
+        :max="maxThreads"
+      />
+    </label>
+    <p v-if="form.background" class="smalltext muted">
+      后台实际线程数不超过主引擎线程数，过热时会临时降低。
+    </p>
     <p class="smalltext muted">
       先确认我方上一步，再按一条可验证的应手准备回复。猜错、翻暗或完整局面不符时，从真实局面重新计时。后台计算优先于分析对手。
     </p>
@@ -167,30 +165,24 @@ function save() {
     <div class="field">拆棋与观棋 <b>持续分析</b></div>
     <label class="field"
       >本地电脑每手上限
-      <span
-        ><input
-          type="number"
-          min="100"
-          max="120000"
-          step="100"
-          v-model.number="form.aiMs"
-        />
-        毫秒</span
-      ></label
-    >
+      <NumberField
+        v-model="form.aiMs"
+        label="本地电脑每手上限"
+        :min="100"
+        :max="120000"
+        unit="ms"
+      />
+    </label>
     <label class="field"
       >复盘每个局面
-      <span
-        ><input
-          type="number"
-          min="100"
-          max="60000"
-          step="100"
-          v-model.number="form.reviewMs"
-        />
-        毫秒</span
-      ></label
-    >
+      <NumberField
+        v-model="form.reviewMs"
+        label="复盘每个局面"
+        :min="100"
+        :max="60000"
+        unit="ms"
+      />
+    </label>
     <hr />
     <h3>{{ variant === 'jieqi' ? '揭棋' : '象棋' }}步时方案</h3>
     <div class="row">
@@ -225,11 +217,6 @@ function save() {
 }
 .timing-editor .field {
   margin: 0;
-}
-.timing-editor input[type='number'] {
-  max-width: 132px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 .plan-quick {
   flex-wrap: wrap;

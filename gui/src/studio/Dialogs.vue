@@ -8,12 +8,21 @@ import ControlStatus from './ControlStatus.vue'
 import EngineChoice from './EngineChoice.vue'
 import { version } from '../../package.json'
 import { selectedModel } from './models.js'
+import NumberField from './NumberField.vue'
+import {
+  logicalThreads,
+  MAX_DEPTH,
+  MAX_DEPTH_SECONDS,
+  MAX_PV,
+  hashLimit,
+  numericSettings,
+  engineResources,
+} from './hardware.js'
 import { ref, computed, inject, watch } from 'vue'
 import {
   notation,
   names,
   choices,
-  opp,
   modeTitle,
   validate,
   estimatePool,
@@ -54,10 +63,27 @@ const {
   loadParsed,
   prepareBatch,
   confirmBatch,
+  confirmCaptureReview,
   confirmPool,
   refresh,
 } = inject('studio')
 const u = link.ui
+const maxThreads = logicalThreads()
+const maxHash = hashLimit()
+const maxSecondary = hashLimit(true)
+const optionModel = computed(() => selectedModel(variant.value, s.form))
+const projected = computed(() =>
+  engineResources(
+    s.form,
+    optionModel.value.id,
+    e.model === optionModel.value.id ? e.options : [],
+  ),
+)
+function applyClock(form) {
+  const { clock, inc } = numericSettings(form, prefs)
+  prefs.clock = clock
+  prefs.inc = inc
+}
 const file = ref(),
   bookFile = ref(),
   batchFile = ref(),
@@ -81,6 +107,7 @@ const namesMap = {
   help: '操作与快捷键',
   prune: '删除分支',
   crop: '框选棋盘',
+  capture: '确认被吃暗子',
   pool: '校正暗子池',
   classic: '切换到经典界面',
 }
@@ -164,8 +191,7 @@ const box = computed(() => {
 })
 function begin() {
   const f = s.form
-  prefs.clock = Number(f.clock)
-  prefs.inc = Number(f.inc)
+  applyClock(f)
   prefs.reveal = f.reveal
   create(
     f.type,
@@ -174,8 +200,7 @@ function begin() {
   )
 }
 function launchAi() {
-  prefs.clock = +s.form.clock
-  prefs.inc = +s.form.inc
+  applyClock(s.form)
   startAi(s.form.ai)
 }
 const issue = computed(() =>
@@ -223,6 +248,7 @@ const commands = [
       role="dialog"
       aria-modal="true"
       :class="{
+        'engine-settings': s.modal === 'settings' && tab === 'settings',
         config: s.modal === 'settings',
         big: [
           'league',
@@ -236,7 +262,9 @@ const commands = [
       }"
     >
       <div class="dialog-head row">
-        <h2>{{ s.pending ? '确认翻子' : namesMap[s.modal] }}</h2>
+        <h2>
+          {{ s.pending ? '确认翻子' : namesMap[s.modal] }}
+        </h2>
         <span class="spacer"></span>
         <button class="icon" title="关闭" @click="close">
           <i aria-hidden="true" class="mdi mdi-close"></i>
@@ -245,46 +273,25 @@ const commands = [
       <div class="dialog-body">
         <template v-if="s.pending">
           <h3>{{ notation(pos, s.pending.uci) }}</h3>
-          <template v-if="s.pending.dark">
-            <p>实际翻出的棋子</p>
-            <div class="actions choice">
-              <button
-                v-for="c in choices(pos.pool, pos.turn)"
-                :key="c"
-                :class="{
-                  pale: s.pending.reveal === c,
-                  red: pos.turn === 'red',
-                }"
-                @click="s.pending.reveal = c"
-              >
-                {{ names[c] }} ×{{ pos.pool[c] }}
-              </button>
-            </div>
-          </template>
-          <template v-if="s.pending.eatDark">
-            <p>被吃的暗子</p>
-            <div class="actions choice">
-              <button
-                :class="{ pale: !s.pending.capture }"
-                @click="s.pending.capture = ''"
-              >
-                未知
-              </button>
-              <button
-                v-for="c in choices(pos.pool, opp(pos.turn))"
-                :key="c"
-                :class="{ pale: s.pending.capture === c }"
-                @click="s.pending.capture = c"
-              >
-                {{ names[c] }}
-              </button>
-            </div>
-          </template>
+          <p>实际翻出的棋子</p>
+          <div class="actions choice">
+            <button
+              v-for="c in choices(pos.pool, pos.turn)"
+              :key="c"
+              :class="{
+                pale: s.pending.reveal === c,
+                red: pos.turn === 'red',
+              }"
+              @click="s.pending.reveal = c"
+            >
+              {{ names[c] }} ×{{ pos.pool[c] }}
+            </button>
+          </div>
           <div class="end">
             <button class="standard" @click="close">取消</button
             ><button
               class="standard solid"
-              :disabled="s.pending.dark && !s.pending.reveal"
+              :disabled="!s.pending.reveal"
               @click="acceptFlip"
             >
               落子
@@ -306,8 +313,8 @@ const commands = [
             <div v-if="s.form.type === 'jieqi'" class="field">
               <span>手动走子时</span
               ><select v-model="s.form.reveal">
-                <option value="random">按暗池随机翻子</option>
-                <option value="free">自己指定翻子</option>
+                <option value="random">己方暗子按暗池随机翻</option>
+                <option value="free">己方暗子自己指定</option>
               </select>
             </div>
           </template>
@@ -334,27 +341,27 @@ const commands = [
               >{{ title }}
             </button>
           </div>
-          <div class="field">
-            <span>每方用时</span
-            ><select v-model.number="s.form.clock">
-              <option :value="0">不限时</option>
-              <option
-                v-for="n in [1, 3, 5, 10, 15, 20, 30, 60]"
-                :key="n"
-                :value="n"
-              >
-                {{ n }} 分钟
-              </option>
-            </select>
-          </div>
-          <div class="field" v-if="s.form.clock">
-            <span>每步加秒</span
-            ><select v-model.number="s.form.inc">
-              <option v-for="n in [0, 2, 3, 5, 10, 15, 30]" :key="n" :value="n">
-                {{ n }} 秒
-              </option>
-            </select>
-          </div>
+          <label class="field"
+            >每方用时
+            <NumberField
+              v-model="s.form.clock"
+              label="每方用时"
+              :min="0"
+              :max="600"
+              unit="分钟"
+            />
+          </label>
+          <label class="field" v-if="s.form.clock"
+            >每步加秒
+            <NumberField
+              v-model="s.form.inc"
+              label="每步加秒"
+              :min="0"
+              :max="300"
+              unit="秒"
+            />
+          </label>
+          <p v-else class="muted smalltext">每方用时填 0 时不限时。</p>
           <p class="muted smalltext" v-if="s.modal === 'ai'">
             从当前局面继续。电脑用时按分析参数设置。
           </p>
@@ -412,76 +419,118 @@ const commands = [
                   <option value="infinite">持续分析</option>
                 </select>
               </div>
-              <div class="field" v-if="s.form.mode !== 'depth'">
-                <span>{{
-                  s.form.mode === 'time' ? '每步用时' : '电脑走棋用时'
-                }}</span
-                ><select v-model.number="s.form.ms">
-                  <option
-                    v-for="t in [
-                      250, 500, 800, 1000, 1100, 1500, 2000, 3000, 5000, 10000,
-                      15000, 30000, 60000,
-                    ]"
-                    :value="t"
-                    :key="t"
-                  >
-                    {{ t / 1000 }} 秒
-                  </option>
-                </select>
-              </div>
-              <div class="field" v-else>
-                <span>深度</span
-                ><select v-model.number="s.form.depth">
-                  <option v-for="d in 40" :key="d" :value="d">
-                    {{ d }} 层
-                  </option>
-                </select>
-              </div>
-              <div class="field" v-if="s.form.mode === 'depth'">
-                <span>自动走棋用时上限</span>
-                <select v-model.number="s.form.autoDepthMs">
-                  <option
-                    v-for="ms in [
-                      1000, 2000, 3000, 5000, 8000, 10000, 15000, 30000, 0,
-                    ]"
-                    :key="ms"
-                    :value="ms"
-                  >
-                    {{ ms ? ms / 1000 + ' 秒' : '只看深度' }}
-                  </option>
-                </select>
-              </div>
-              <p class="smalltext muted" v-if="s.form.mode === 'depth'">
-                仅限连线时我方自动走棋。达到用时上限时请求引擎返回当前最佳着法，复核和点击另需时间。
-              </p>
+              <label class="field" v-if="s.form.mode !== 'depth'">
+                {{ s.form.mode === 'time' ? '每步用时' : '电脑走棋用时' }}
+                <NumberField
+                  v-model="s.form.ms"
+                  label="每步用时"
+                  :min="100"
+                  :max="120000"
+                  unit="ms"
+                />
+              </label>
+              <template v-else>
+                <label class="field"
+                  >深度
+                  <NumberField
+                    v-model="s.form.depth"
+                    label="搜索深度"
+                    :max="MAX_DEPTH"
+                  />
+                </label>
+                <label class="field"
+                  >深度搜索用时上限
+                  <NumberField
+                    v-model="s.form.depthSeconds"
+                    label="深度搜索用时上限"
+                    :min="0"
+                    :max="MAX_DEPTH_SECONDS"
+                    unit="秒"
+                  />
+                </label>
+                <label class="field"
+                  >自动走棋用时上限
+                  <NumberField
+                    v-model="s.form.autoDepthMs"
+                    label="自动走棋用时上限"
+                    :min="0"
+                    :max="120000"
+                    unit="ms"
+                  />
+                </label>
+                <p class="smalltext muted">
+                  限时填 0
+                  可取消对应限制。达到深度或时间上限就取招，自动走棋取较短的有效限时。
+                </p>
+              </template>
             </template>
-            <div
-              class="field"
-              v-if="selectedModel(variant, s.form).id !== 'eleeye'"
-            >
-              <span>线程</span
-              ><select v-model.number="s.form.threads">
-                <option v-for="i in 8" :key="i" :value="i">{{ i }} 线程</option>
-              </select>
-            </div>
-            <div class="field">
-              <span>置换表</span
-              ><select v-model.number="s.form.hash">
-                <option
-                  v-for="i in [16, 32, 64, 128, 256, 512]"
-                  :key="i"
-                  :value="i"
-                >
-                  {{ i }} MiB
-                </option>
-              </select>
-            </div>
-            <div class="field" v-if="selectedModel(variant, s.form).multi">
-              <span>候选路数</span
-              ><select v-model.number="s.form.pv">
-                <option v-for="i in 5" :value="i" :key="i">{{ i }} 路</option>
-              </select>
-            </div>
+            <label class="field" v-if="optionModel.id !== 'eleeye'">
+              线程数
+              <NumberField
+                v-model="s.form.threads"
+                label="线程数"
+                :max="maxThreads"
+              />
+            </label>
+            <div v-else class="field">线程数 <b>象眼固定 1 线程</b></div>
+            <label class="field"
+              >置换表内存
+              <NumberField
+                v-model="s.form.hash"
+                label="置换表内存"
+                :max="maxHash"
+                unit="MB"
+              />
+            </label>
+            <p class="smalltext muted" v-if="optionModel.id === 'eleeye'">
+              象眼使用 16 至 1024 MB 的二次幂容量，本次使用
+              {{ projected.hash }} MB，搜索最多 32 层。
+            </p>
+            <p v-else class="smalltext muted">
+              本机
+              {{
+                maxThreads
+              }}
+              个可用逻辑核。置换表用于缓存搜索结果，独立于模型和其他内存。
+              <span v-if="s.form.hash > maxHash / 2"
+                >大容量置换表可能影响其他应用，建议按需分配。</span
+              >
+            </p>
+            <label class="field" v-if="optionModel.multi"
+              >候选路数
+              <NumberField
+                v-model="s.form.pv"
+                label="候选路数"
+                :max="MAX_PV"
+                unit="路"
+              />
+            </label>
+            <details v-if="!windows" class="group secondary-settings">
+              <summary>
+                副引擎资源 · {{ s.form.compareThreads }} 线程 /
+                {{ s.form.compareHash }} MB
+              </summary>
+              <label class="field"
+                >副引擎线程
+                <NumberField
+                  v-model="s.form.compareThreads"
+                  label="副引擎线程"
+                  :max="maxThreads"
+                />
+              </label>
+              <label class="field"
+                >副引擎置换表
+                <NumberField
+                  v-model="s.form.compareHash"
+                  label="副引擎置换表"
+                  :max="maxSecondary"
+                  unit="MB"
+                />
+              </label>
+              <p class="smalltext muted">
+                下次启动双引擎对比时生效。两个引擎会同时占用资源。
+              </p>
+            </details>
             <label class="field"
               >每步自动分析<input
                 type="checkbox"
@@ -671,23 +720,25 @@ const commands = [
               </select></label
             >
             <label class="field"
-              >采样速率<select v-model.number="s.form.hz">
-                <option :value="6">省电 · 6 帧/秒</option>
-                <option :value="10">均衡 · 10 帧/秒</option>
-                <option :value="12">快棋 · 12 帧/秒</option>
-              </select></label
-            >
+              >采样速率
+              <NumberField
+                v-model="s.form.hz"
+                label="采样速率"
+                :min="6"
+                :max="12"
+                unit="帧/秒"
+              />
+            </label>
             <label class="field"
-              >选子与落子间隔<select v-model.number="s.form.gap">
-                <option
-                  v-for="n of [160, 210, 280, 350, 450, 550]"
-                  :key="n"
-                  :value="n"
-                >
-                  {{ n }} ms
-                </option>
-              </select></label
-            >
+              >选子与落子间隔
+              <NumberField
+                v-model="s.form.gap"
+                label="选子与落子间隔"
+                :min="windows ? 160 : 140"
+                :max="550"
+                unit="ms"
+              />
+            </label>
             <ControlStatus v-if="!windows" />
             <p class="smalltext muted">
               实际识别速度取决于窗口大小和计算耗时。关闭或切换窗口后需要重新选择。只有允许使用引擎的场合才可启用自动走棋。
@@ -747,6 +798,44 @@ const commands = [
               使用此范围
             </button>
           </div>
+        </template>
+        <template v-else-if="s.modal === 'capture'">
+          <template v-if="s.captureReview">
+            <h3>{{ s.captureReview.label }}</h3>
+            <p>你吃掉了对方的一枚暗子。请选择它在游戏中翻出的真实棋子：</p>
+            <div class="actions choice">
+              <button
+                :class="{ pale: s.captureReview.piece === '' }"
+                @click="s.captureReview.piece = ''"
+              >
+                未知
+              </button>
+              <button
+                v-for="option in s.captureReview.options"
+                :key="option.c"
+                :class="{
+                  pale: s.captureReview.piece === option.c,
+                  red: s.captureReview.side === 'red',
+                }"
+                @click="s.captureReview.piece = option.c"
+              >
+                {{ names[option.c] }} ×{{ option.n }}
+              </button>
+            </div>
+            <p class="smalltext muted">
+              确认后会同步更新吃子记录、暗子池和后续分析。也可以关闭后从「吃子记录」点击暗子补录。
+            </p>
+            <div class="end">
+              <button class="standard" @click="close">暂不确定</button
+              ><button
+                class="standard solid"
+                :disabled="s.captureReview.piece === null"
+                @click="confirmCaptureReview"
+              >
+                确认身份
+              </button>
+            </div>
+          </template>
         </template>
         <template v-else-if="s.modal === 'pool'">
           <p class="smalltext muted">
@@ -1215,10 +1304,15 @@ const commands = [
                 {{ s.ponder.hits + s.ponder.misses }}</span
               >
               <span>复核重试 {{ link.control.retries.value }}</span>
-              <span v-if="!windows">选中复核 {{ link.control.landingChecks.value }}</span>
-              <span v-if="!windows">补发终点 {{ link.control.landings.value }}</span>
+              <span v-if="!windows"
+                >选中复核 {{ link.control.landingChecks.value }}</span
+              >
+              <span v-if="!windows"
+                >补发终点 {{ link.control.landings.value }}</span
+              >
               <span>最近回读 {{ link.control.receiptMs.value || '—' }} ms</span>
               <span>工作线程 {{ e.threads || '—' }}</span>
+              <span>置换表 {{ e.hash ? e.hash + ' MB' : '—' }}</span>
             </div>
             <div class="diag-log" v-if="journal.rows.length">
               <div v-for="(r, i) in journal.rows.slice(0, 120)" :key="i">

@@ -1,3 +1,4 @@
+import { MAX_DEPTH } from './hardware.js'
 import {
   advance,
   countPieces,
@@ -34,7 +35,7 @@ export function timePlan(input) {
   return {
     mode: Object.hasOwn(modes, input.mode) ? input.mode : 'exact',
     ms: bound(input.ms, 100, 120000, 1100),
-    depth: bound(input.depth, 1, 48, 16),
+    depth: bound(input.depth, 1, MAX_DEPTH, 16),
     autoDepthMs: bound(input.autoDepthMs, 200, 120000, 5000),
     minMs: bound(input.minMs, 0, 30000, 0),
     earlyMs: bound(input.earlyMs, 100, 120000, 1000),

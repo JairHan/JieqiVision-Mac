@@ -1,17 +1,25 @@
 /* 两个平台都使用工作台自己的表单样式，Windows 无需加载经典界面。 */
-body, .studio *, .studio *::before, .studio *::after {
+body,
+.studio *,
+.studio *::before,
+.studio *::after {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
-.studio button, .studio input, .studio select, .studio textarea {
+.studio button,
+.studio input,
+.studio select,
+.studio textarea {
   border: 0;
   background: transparent;
 }
-.studio button, .studio select {
+.studio button,
+.studio select {
   appearance: none;
 }
-.studio img, .studio svg {
+.studio img,
+.studio svg {
   -webkit-user-select: none;
 }
 /* 工作台用同一套颜色变量，棋盘材质与系统明暗外观独立。 */
@@ -968,6 +976,55 @@ body:has(.studio) {
 .studio .field input[type='text'] {
   width: min(68%, 325px);
 }
+.studio .engine-settings .field > select,
+.studio .engine-settings .field > .number-field {
+  box-sizing: border-box;
+  width: min(160px, 52%);
+  min-width: 0;
+  height: 35px;
+  flex-shrink: 0;
+}
+.studio .number-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--faint);
+}
+.studio .number-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.studio .number-field input[type='number'] {
+  appearance: textfield;
+  -webkit-appearance: textfield;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+.studio .number-field input::-webkit-inner-spin-button,
+.studio .number-field input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.studio .number-range {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .studio .introduction {
   display: grid;
   gap: 13px;
@@ -1480,11 +1537,13 @@ body:has(.studio) {
   border-bottom: 1px solid var(--line);
   padding-bottom: 13px;
 }
-.studio .analysis-tools summary {
+.studio .capture-list > h3,
+.studio .analysis-tools > h3 {
+  margin: 0;
   color: var(--muted);
   font-size: 13px;
 }
-.studio .analysis-tools summary + div {
+.studio .analysis-tools > h3 + div {
   margin-top: 11px;
 }
 .studio .summary + .actions {
@@ -1524,27 +1583,61 @@ body:has(.studio) {
   font-size: 13px;
   color: var(--muted);
 }
-.studio .capture-list > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  padding: 9px 0 2px;
+.studio .capture-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 3em;
+  align-items: center;
+  gap: 9px;
+  margin-top: 9px;
 }
-.studio .capture-list span {
+.studio .capture-row small {
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.studio .capture-pieces {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(21px, 26px);
+  align-items: center;
+  min-height: 26px;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.studio .capture-pieces:empty::before {
+  content: '—';
+}
+.studio .capture-list span,
+.studio .capture-list button {
   background: var(--faint);
   border: 1px solid var(--border);
   border-radius: 50%;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
   font:
-    600 15px 'STKaiti',
+    600 15px/1 'STKaiti',
     'Kaiti SC',
     serif;
 }
-.studio .capture-list span.black {
+.studio .capture-list button {
+  cursor: pointer;
+}
+.studio .capture-list .red {
+  color: var(--red);
+}
+.studio .capture-list .black {
   color: var(--ink);
+}
+.studio .capture-list button:hover {
+  background: var(--tint);
+  border-color: currentColor;
+}
+.studio .capture-list .unknown {
+  border: 1px dashed currentColor;
 }
 
 .studio .switch input {
@@ -1564,12 +1657,26 @@ body:has(.studio) {
 }
 
 .studio .win-targets {
-  position: fixed; inset: 0; z-index: 2400; background: #0006;
-  display: grid; place-items: center;
+  position: fixed;
+  inset: 0;
+  z-index: 2400;
+  background: #0006;
+  display: grid;
+  place-items: center;
 }
 .studio .win-targets section {
-  background: var(--surface); padding: 20px; border-radius: 14px;
-  width: min(520px, 95vw); max-height: 80vh; overflow: auto;
-  display: grid; gap: 10px;
+  background: var(--surface);
+  padding: 20px;
+  border-radius: 14px;
+  width: min(520px, 95vw);
+  max-height: 80vh;
+  overflow: auto;
+  display: grid;
+  gap: 10px;
 }
-.studio .win-targets button.standard { text-align: left; overflow-wrap: anywhere; height: auto; padding: 10px; }
+.studio .win-targets button.standard {
+  text-align: left;
+  overflow-wrap: anywhere;
+  height: auto;
+  padding: 10px;
+}

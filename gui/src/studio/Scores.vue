@@ -1,4 +1,5 @@
 <script setup>
+import NumberField from './NumberField.vue'
 import { computed, ref, inject, watch, nextTick, onMounted } from 'vue'
 import CloudBook from './CloudBook.vue'
 import { windows } from '../native'
@@ -443,11 +444,14 @@ onMounted(scroll)
               : '全局复盘'
           }}
         </button>
-        <select v-model.number="prefs.reviewMs" :disabled="!!s.review">
-          <option v-for="n in [250, 450, 1000, 2000, 5000]" :value="n" :key="n">
-            {{ n / 1000 }} 秒 / 步
-          </option>
-        </select>
+        <NumberField
+          v-model="prefs.reviewMs"
+          label="每步复盘毫秒"
+          :min="100"
+          :max="60000"
+          unit="ms"
+          :disabled="!!s.review"
+        />
       </div>
       <div
         v-if="s.doc.evaluations?.length && !link.ui.mode && !s.review"

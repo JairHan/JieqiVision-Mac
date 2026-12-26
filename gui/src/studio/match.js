@@ -1,3 +1,4 @@
+import { logicalThreads, hashLimit } from './hardware.js'
 import {
   advance,
   drawPiece,
@@ -51,8 +52,8 @@ export function pairMatch(root, choices) {
     actors,
     seed,
     ms: bound(choices.ms, 100, 30000, 500),
-    threads: bound(choices.threads, 1, 3, 1),
-    hash: bound(choices.hash, 16, 128, 32),
+    threads: bound(choices.threads, 1, logicalThreads(), 1),
+    hash: bound(choices.hash, 1, hashLimit(true), 32),
     maxPly: bound(choices.maxPly, 2, 500, 120),
     book: !!choices.book,
     inputs: false,
