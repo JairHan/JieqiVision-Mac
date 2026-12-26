@@ -158,13 +158,17 @@ export function useSeries({
   }
   async function setup() {
     if (ui.mode !== 'live') return
+    if (state.armed || state.arming)
+      return notify('编辑目标前请先关闭自动续盘，自动走棋可以保持开启')
+    if (control.posting() || control.expectedMove?.())
+      return notify('请等待刚才的一手回读后再录制续盘按钮')
     stop()
     state.draft = copy(state.plan || blank())
     state.shot = null
     state.testing = []
     s.modal = 'series'
     try {
-      await pauseForDialog()
+      await pauseForDialog('series')
       await refreshShot()
     } catch {
       notify('窗口未就绪，请重新选择', true)
@@ -492,18 +496,7 @@ export function useSeries({
       if (ui.route !== 'adb') check()
     },
   )
-  watch(
-    () => s.modal,
-    (modal) => {
-      // 查阅日志或帮助时由 poll 暂停操作。关闭后仍在原窗口，不需要重新开启。
-      if (
-        modal &&
-        !['help', 'log', 'fen'].includes(modal) &&
-        (state.armed || state.arming)
-      )
-        stop('打开设置或编辑界面，已停止续盘')
-    },
-  )
+  // 对话框期间不触发目标。只有实际更换来源、改变权限或明确停止才解除本次续盘意图。
   watch(
     () => ui.paused,
     (v) => {

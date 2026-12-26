@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 ort=vendor/onnxruntime-osx-arm64-1.32.0
 a="$PWD/棋眸.app/Contents"
 mkdir -p "$a"/{Resources,MacOS,Frameworks}
-clang++ -std=c++17 -mmacosx-version-min=14.4 -fobjc-arc -O2 -I"$ort/include" -L"$ort/lib" -Wl,-rpath,@executable_path/../Frameworks -lonnxruntime -framework Cocoa -framework Carbon -framework ApplicationServices -framework QuartzCore -framework WebKit -framework ScreenCaptureKit -framework CoreImage -framework CoreVideo -framework CoreMedia -framework UniformTypeIdentifiers Main.mm -o "$a/MacOS/QiMou"
+clang++ -std=c++17 -mmacosx-version-min=14.4 -fobjc-arc -O2 -I"$ort/include" -L"$ort/lib" -Wl,-rpath,@executable_path/../Frameworks -lonnxruntime -lsqlite3 -framework Cocoa -framework AVFoundation -framework Carbon -framework ApplicationServices -framework QuartzCore -framework WebKit -framework ScreenCaptureKit -framework CoreImage -framework CoreVideo -framework CoreMedia -framework UniformTypeIdentifiers Main.mm -o "$a/MacOS/QiMou"
 cp "$ort/lib/libonnxruntime.1.32.0.dylib" "$a/Frameworks/libonnxruntime.1.dylib"
 cp res/source/src/PikaJieQi "$a/MacOS/"
 # 普通象棋走标准版 Pikafish，模型路径固定在应用资源目录，换机后也不依赖开发机。
@@ -37,6 +37,8 @@ cp res/models-license.txt "$a/Resources/JieqiModels-LICENSE"
 cp "$ort/LICENSE" "$a/Resources/ONNX-LICENSE"
 cp "$ort/ThirdPartyNotices.txt" "$a/Resources/"
 cp res/source/{Copying.txt,AUTHORS,JieqiBox.patch} README.md "$a/Resources/"
+mkdir -p "$a/Resources/docs"
+cp docs/*.md "$a/Resources/docs/"
 cp gui/node_modules/@mdi/font/LICENSE "$a/Resources/mdi-license.txt"
 if [ "${SKIP_WEB:-}" != 1 ]; then (cd gui; node_modules/.bin/vite build ); fi
 if [ -d "$a/Resources/www" ]; then mv "$a/Resources/www" "$(mktemp -d "$PWD/vendor/prev-XXXXXX")/www"; fi

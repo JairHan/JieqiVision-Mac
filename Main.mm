@@ -1,8 +1,10 @@
 #import <WebKit/WebKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreImage/CoreImage.h>
 #include "Scan.hpp"
+#include "BookReader.hpp"
 #include "EngineProfiles.hpp"
 #include "SampleStore.hpp"
 #include "MoveControl.hpp"
@@ -24,13 +26,23 @@ static NSString *dataURL(CGImageRef img){
 }
 typedef void (^WindowFrameReply)(CGImageRef,double);
 typedef void (^Reply)(id,NSString *);
-@interface JieApp : NSObject<NSApplicationDelegate,WKScriptMessageHandlerWithReply,WKNavigationDelegate,WKUIDelegate,SCContentSharingPickerObserver,SCStreamOutput,SCStreamDelegate,NSWindowDelegate>{
+@interface JieApp : NSObject<NSApplicationDelegate,NSURLSessionDataDelegate,WKScriptMessageHandlerWithReply,WKNavigationDelegate,WKUIDelegate,SCContentSharingPickerObserver,SCStreamOutput,SCStreamDelegate,NSWindowDelegate>{
     NSWindow *window;
     NSRect desktopFrame;
     BOOL compactWindow;
     WKWebView *web;
+    // 对比与本地联赛使用完全隔离的管道、计时器和输出通道，没有采集、热键或点击票据。
+    JieApp *firstSeat,*secondSeat;
+    __weak JieApp *relay;
+    NSInteger seatNumber;
     NSTask *engine;
     NSString *engineSession,*eyeTime;
+    NSString *searchTask,*searchRole,*searchArm,*handToken;
+    NSUInteger searchEpoch,searchAttempt;
+    dispatch_source_t handTimer;
+    id playingActivity;
+    double handStart,searchEnd,earliestAction,handMinimum,recoveryFloor;
+    BOOL searchStopSent;
     const Engines::Profile *profile;
     NSUInteger captureSequence,sourceSession;
     NSInteger skin,streamRate;
@@ -39,6 +51,12 @@ typedef void (^Reply)(id,NSString *);
     NSPipe *pipeIn,*pipeOut;
     NSMutableData *pending;
     SCStream *stream;
+    SCContentFilter *selectedFilter;
+    NSUInteger streamAttempts,streamRepair,geometryEpoch;
+    CGRect observedRect;
+    double lastGeometryCheck;
+    BOOL confirmCache;
+    AVSpeechSynthesizer *narrator;
     dispatch_queue_t inference;
     CIContext *ci;
     CGImageRef latest;
@@ -61,7 +79,8 @@ typedef void (^Reply)(id,NSString *);
     EventHandlerRef panicHandler;
     NSString *inputRoute,*phoneSerial,*phoneFocus;
     NSSet *permittedDevices;
-    dispatch_queue_t inputQueue;
+    dispatch_queue_t inputQueue,libraryQueue;
+    NSURLSessionDataTask *cloudTask;
     std::atomic<int> inputEpoch;
     CGRect phoneScreen;
     NSString *continueKey,*referenceKey,*seriesDevice,*seriesFocus;
@@ -100,16 +119,25 @@ typedef void (^Reply)(id,NSString *);
 -(BOOL)boundToEngine:(NSDictionary*)a;
 -(void)stopNext:(NSString*)message;
 -(void)holdMove;
+-(void)pauseInputForSignal;
+-(void)finishWindowFrame:(CGImageRef)image time:(double)time;
+-(void)endScan:(id)sender;
+-(void)status:(NSString*)state message:(NSString*)msg;
 @end
 @implementation JieApp
+#include "BookDriver.inc"
 #include "ControlSupport.inc"
 #include "ContinueDriver.inc"
+#include "SearchDriver.inc"
+#include "StreamHealth.inc"
 #include "MoveDriver.inc"
 #include "BoardSamples.inc"
 -(void)applicationDidFinishLaunching:(NSNotification *)note {
     version=0;streamRate=12;inputEpoch=0;seriesEpoch=0;
     inputQueue=dispatch_queue_create("local.jieqi.device",DISPATCH_QUEUE_SERIAL);
+    libraryQueue=dispatch_queue_create("local.qimou.library",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
     [self startSamples];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(thermalChanged:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
     EventTypeSpec keyEvent={kEventClassKeyboard,kEventHotKeyPressed};
     InstallApplicationEventHandler(&receiveHotkey,1,&keyEvent,NULL,&panicHandler);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(panic:) name:@"JieQiEmergencyStop" object:nil];
@@ -131,21 +159,67 @@ typedef void (^Reply)(id,NSString *);
     [edit addItemWithTitle:@"复制" action:@selector(copy:) keyEquivalent:@"c"];
     [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
     [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
-    NSMenu *study=[[NSMenu alloc]initWithTitle:@"棋局"];
-    [bar addItemWithTitle:@"棋局" action:nil keyEquivalent:@""].submenu=study;
-    NSArray *titles=@[@"新建棋局…",@"导入棋谱…",@"保存棋谱…",@"编辑局面…",@"翻转棋盘",@"分析当前局面",@"打开设置…",@"切换悬浮棋盘"];
-    NSArray *keys=@[@"n",@"u",@"s",@"e",@"f",@"k",@",",@"m"];
-    for(NSUInteger i=0;i<titles.count;i++){
-        NSMenuItem *item=[study addItemWithTitle:titles[i] action:@selector(studyAction:) keyEquivalent:keys[i]];
-        item.tag=i;
-        if(i==7)item.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
-    }
+    // 菜单命令只带固定索引，由当前工作台按编辑、连线与输入焦点统一判断能否执行。
+    NSMenu *(^makeMenu)(NSString *)=^NSMenu*(NSString *title){
+        NSMenu *menu=[[NSMenu alloc]initWithTitle:title];
+        [bar addItemWithTitle:title action:nil keyEquivalent:@""].submenu=menu;
+        return menu;
+    };
+    void (^entry)(NSMenu*,NSInteger,NSString*,NSString*,BOOL)=^(NSMenu *menu,NSInteger index,NSString *name,NSString *key,BOOL shift){
+        NSMenuItem *item=[menu addItemWithTitle:name action:@selector(studyAction:) keyEquivalent:key];
+        item.tag=index;
+        if(shift)item.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
+    };
+    [appMenu insertItemWithTitle:@"设置…" action:@selector(studyAction:) keyEquivalent:@"," atIndex:1].tag=6;
+    NSMenu *document=makeMenu(@"文件");
+    entry(document,0,@"新建棋局…",@"n",NO);
+    entry(document,1,@"导入棋谱…",@"u",NO);
+    entry(document,2,@"保存与导出…",@"s",NO);
+    entry(document,8,@"本机棋谱库…",@"b",NO);
+    entry(document,9,@"开局库…",@"",NO);
+    entry(document,35,@"云库查询…",@"",NO);
+    entry(document,10,@"导出局面图片…",@"",NO);
+    NSMenu *game=makeMenu(@"棋局");
+    entry(game,3,@"编辑局面…",@"e",NO);
+    entry(game,4,@"翻转视图",@"f",NO);
+    entry(game,11,@"人机对局…",@"",NO);
+    entry(game,12,@"悔棋，保留变着",@"z",YES);
+    entry(game,13,@"复制 FEN",@"c",YES);
+    entry(game,14,@"输入 FEN…",@"v",YES);
+    entry(game,15,@"转换行棋方",@"",NO);
+    entry(game,16,@"播放或暂停棋谱",@"",NO);
+    NSMenu *analysis=makeMenu(@"分析");
+    entry(analysis,5,@"开始或停止分析",@"k",NO);
+    entry(analysis,17,@"本手立即出招",@"r",YES);
+    entry(analysis,18,@"用时与后台思考…",@"t",YES);
+    entry(analysis,19,@"只分析选中的棋子",@"",NO);
+    entry(analysis,20,@"排除首选，换一招",@"",NO);
+    entry(analysis,21,@"开始或停止全局复盘",@"",NO);
+    entry(analysis,22,@"将当前局面存为练习…",@"",NO);
+    entry(analysis,36,@"本地引擎双局赛…",@"",NO);
+    entry(analysis,37,@"双引擎对比",@"",NO);
+    entry(analysis,23,@"引擎与连线记录…",@"d",YES);
+    NSMenu *layout=makeMenu(@"视图");
+    entry(layout,7,@"切换悬浮棋盘",@"m",YES);
+    entry(layout,24,@"分析布局",@"1",NO);
+    entry(layout,25,@"连线布局",@"2",NO);
+    entry(layout,26,@"复盘布局",@"3",NO);
+    entry(layout,27,@"练习布局",@"4",NO);
+    entry(layout,28,@"恢复默认布局",@"",NO);
+    entry(layout,29,@"棋盘与外观…",@"",NO);
+    entry(layout,30,@"使用说明与快捷键…",@"",NO);
+    entry(layout,31,@"经典揭棋界面…",@"",NO);
     NSMenu *capture=[[NSMenu alloc]initWithTitle:@"识别"];
     [bar addItemWithTitle:@"识别" action:nil keyEquivalent:@""].submenu=capture;
     [capture addItemWithTitle:@"选择游戏或投屏窗口…" action:@selector(pick:) keyEquivalent:@"l"];
     [capture addItemWithTitle:@"打开棋盘图片…" action:@selector(openImage:) keyEquivalent:@"o"];
     [capture addItemWithTitle:@"识别剪贴板图片" action:@selector(pasteImage:) keyEquivalent:@"i"];
     [capture addItemWithTitle:@"停止识别" action:@selector(endScan:) keyEquivalent:@"."];
+    entry(capture,32,@"暂停或继续跟随",@"",NO);
+    entry(capture,33,@"框选棋盘…",@"",NO);
+    entry(capture,34,@"自动走棋与续盘设置…",@"",NO);
+    [capture addItem:[NSMenuItem separatorItem]];
+    [capture addItemWithTitle:@"紧急停止走棋与续盘" action:@selector(panic:) keyEquivalent:@""];
     NSApp.mainMenu=bar;
     NSRect f=NSScreen.mainScreen.visibleFrame;
     window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,MIN(1190.,f.size.width-52),MIN(844.,f.size.height-75))
@@ -187,7 +261,7 @@ typedef void (^Reply)(id,NSString *);
 -(BOOL)setCompactBoard:(BOOL)on {
     if(compactWindow==on)return YES;
     if(window.styleMask&NSWindowStyleMaskFullScreen)return NO;
-    [self holdMove];
+    if(!inputInFlight)[self holdMove];
     if(on){
         desktopFrame=window.frame;
         [window setFrameAutosaveName:@""];
@@ -214,13 +288,16 @@ typedef void (^Reply)(id,NSString *);
 }
 -(void)about:(id)sender {
     NSAlert *a=[NSAlert new];a.messageText=@"棋眸 · QiMou";
-    a.informativeText=@"象棋与揭棋 2.1.3  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n象棋  Pikafish / Fairy-Stockfish / ElephantEye\n揭棋  PikaJieQi / AB JChess / JQE\n\n仅在手动启用走棋或续盘后操作已选目标。使用 ⌃⌥. 可紧急停止。";
+    a.informativeText=@"象棋与揭棋 3.0.0  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n象棋  Pikafish / Fairy-Stockfish / ElephantEye\n揭棋  PikaJieQi / AB JChess / JQE\n\n仅在手动启用走棋或续盘后操作已选目标。使用 ⌃⌥. 可紧急停止。";
     [a runModal];
 }
 -(void)original:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/Applications/JieqiBox.app"]]; }
 -(BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{return YES;}
 -(void)applicationWillTerminate:(NSNotification*)n {
     if(panicHandler)RemoveEventHandler(panicHandler);
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [cloudTask cancel];
+    [firstSeat killEngine];[secondSeat killEngine];
     [timer invalidate];[self endScan:nil];[self killEngine];
     [SCContentSharingPicker.sharedPicker removeObserver:self];
 }
@@ -237,12 +314,17 @@ typedef void (^Reply)(id,NSString *);
     NSAlert *a=[NSAlert new];a.messageText=msg;[a addButtonWithTitle:@"确定"];[a addButtonWithTitle:@"取消"];done([a runModal]==NSAlertFirstButtonReturn);
 }
 -(void)webView:(WKWebView*)v runOpenPanelWithParameters:(WKOpenPanelParameters*)parameters initiatedByFrame:(WKFrameInfo*)info completionHandler:(void (^)(NSArray<NSURL *> *))done {
-    NSOpenPanel *p=[NSOpenPanel openPanel];[p beginSheetModalForWindow:window completionHandler:^(NSModalResponse r){done(r==NSModalResponseOK?p.URLs:nil);}];
+    NSOpenPanel *p=[NSOpenPanel openPanel];p.allowsMultipleSelection=parameters.allowsMultipleSelection;[p beginSheetModalForWindow:window completionHandler:^(NSModalResponse r){done(r==NSModalResponseOK?p.URLs:nil);}];
 }
 -(void)emit:(NSString *)name value:(id)data {
+    if(seatNumber){
+        if([name isEqual:@"onStudioEngine"])[relay emit:@"onLabPacket" value:@{@"lane":@(seatNumber),@"packet":data}];
+        return;
+    }
     [web evaluateJavaScript:[NSString stringWithFormat:@"window.%@ && window.%@(%@)",name,name,json(data)] completionHandler:nil];
 }
 -(void)invalidateEngineMove {
+    [self forgetSearch];
     // 工作台可以在原窗口上重启引擎。只废弃旧搜索的凭据，保留热键和已发送局面的去重记录。
     if(engineSession||!engine){
         ++inputEpoch;verifiedKey=nil;verifiedFrame=nil;
@@ -294,7 +376,11 @@ typedef void (^Reply)(id,NSString *);
             lastBest=[line componentsSeparatedByString:@" "][1];acceptingBest=NO;
         }
         if(line.length && ![line hasPrefix:@"option name Debug Log File "] && ![line hasPrefix:@"option name EvalFile "]){
-            if(engineSession)[self emit:@"onStudioEngine" value:@{@"id":engineSession,@"text":line}];
+            if(engineSession){
+                // 输出包带上本次尝试的代号。已排队发给 WebView 的旧消息不能写入下一轮结果。
+                NSDictionary *packet=searchTask?@{@"id":engineSession,@"text":line,@"task":searchTask,@"attempt":@(searchAttempt)}:@{@"id":engineSession,@"text":line};
+                [self emit:@"onStudioEngine" value:packet];
+            }
             else [self emit:@"onPikaLine" value:line];
         }
     }
@@ -323,6 +409,7 @@ typedef void (^Reply)(id,NSString *);
     asyncMain(^{[self status:@"warning" message:err.localizedDescription];});
 }
 -(void)endScan:(id)sender {
+    ++streamRepair;selectedFilter=nil;observedRect=CGRectZero;streamAttempts=0;
     [self resetSamples];
     [self cancelMove:@"共享结束"];[self stopNext:@"共享结束"];referenceImage=nil;referenceKey=nil;
     ++version;
@@ -357,6 +444,7 @@ typedef void (^Reply)(id,NSString *);
             mirrorPID=selected.owningApplication.processID;
         }
     }
+    ++streamRepair;streamAttempts=0;geometryEpoch=0;observedRect=CGRectZero;selectedFilter=filter;
     NSSize size=filter.contentRect.size;
     double scale=MIN(MAX(1.,filter.pointPixelScale),1800./MAX(1.,MAX(size.width,size.height)));
     SCStreamConfiguration *cfg=[SCStreamConfiguration new];
@@ -374,11 +462,11 @@ typedef void (^Reply)(id,NSString *);
     }
     [self status:@"live" message:@"正在定位棋盘…"];
     [active startCaptureWithCompletionHandler:^(NSError *err){
-        if(err)asyncMain(^{if(active==self->stream){[self endScan:nil];[self status:@"warning" message:err.localizedDescription];}});
+        if(err)asyncMain(^{[self streamFailed:active error:err];});
     }];
 }
 -(void)stream:(SCStream*)s didStopWithError:(NSError*)e {
-    asyncMain(^{if(s==self->stream){[self endScan:nil];[self status:@"warning" message:@"共享已结束，请重新选择窗口"];}});
+    asyncMain(^{[self streamFailed:s error:e];});
 }
 -(void)stream:(SCStream*)s didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     if(s!=stream || type!=SCStreamOutputTypeScreen)return;
@@ -407,7 +495,7 @@ typedef void (^Reply)(id,NSString *);
     CGImageRef image=[ci createCGImage:src fromRect:src.extent];
     if(!image)return;
     if(latest)CGImageRelease(latest);
-    latest=image;changed=YES;repeats=1;suspended=NO;
+    latest=image;changed=YES;repeats=0;suspended=NO;streamAttempts=0;
     ++captureSequence;
     lastCapture=CACurrentMediaTime();
     if(waitingFrame){
@@ -466,6 +554,7 @@ typedef void (^Reply)(id,NSString *);
     }];
 }
 -(void)scan {
+    [self syncStreamGeometry];
     // 静止窗口仍有空闲信号。只有整个流沉默才做一次有限的原窗口刷新，不擅自切换目标。
     if(stream && !paused && !suspended && latest && !waitingFrame &&
        CACurrentMediaTime()-lastSignal>3 && CACurrentMediaTime()-signalCheck>5){
@@ -494,6 +583,9 @@ typedef void (^Reply)(id,NSString *);
                 if(!self->detector) self->detector=std::make_unique<Detector>(resource(@"jieqi.onnx").fileSystemRepresentation,resource(@"classifier.onnx").fileSystemRepresentation,resource(@"pieces.onnx").fileSystemRepresentation,resource(@"pose.onnx").fileSystemRepresentation,resource(@"xiangqi.onnx").fileSystemRepresentation);
                 double now=CACurrentMediaTime();
                 frame=live&&!refresh&&!target?self->cache.reuse(image,token,now):nil;
+                // 棋面发生变化后，连续两张不同的实际画面各做一次推理，稳定期才复用缩略图缓存。
+                if(self->confirmCache && frame){frame=nil;self->confirmCache=NO;}
+                else if(!frame)self->confirmCache=YES;
                 reused=frame!=nil;
                 if(!frame){
                     frame=scanFrame(*self->detector,image,region,reader);
@@ -508,6 +600,8 @@ typedef void (^Reply)(id,NSString *);
                     NSMutableDictionary *packet=[[self registerSample:frame image:image] mutableCopy];
                     packet[@"sequence"]=@(frameID);packet[@"session"]=@(self->sourceSession);
                     packet[@"cached"]=@(reused);
+                    packet[@"geometry"]=@(self->geometryEpoch);
+                    packet[@"window"]=@(self->mirrorID);
                     if(cleared&&[ended isEqual:self->continueKey]&&self->awaitingGame)packet[@"seriesClear"]=@YES;
                     packet[@"cost"]=@(lround((CACurrentMediaTime()-started)*1000));
                     packet[@"age"]=@(live?lround((CACurrentMediaTime()-sampleTime)*1000):0);
@@ -531,9 +625,82 @@ typedef void (^Reply)(id,NSString *);
     }];
 }
 -(void)pasteImage:(id)sender {[self photo:[[NSImage alloc]initWithPasteboard:NSPasteboard.generalPasteboard]];}
+-(void)engineCommand:(NSDictionary*)a reply:(Reply)reply {
+    NSString *op=a[@"op"];
+    if([op isEqual:@"start"]){reply(@YES,[self launchEngine:a]);return;}
+    if(([op isEqual:@"send"]||[op isEqual:@"stop"]) && a[@"session"] && ![a[@"session"] isEqual:engineSession]){
+        reply(nil,@"引擎会话已变化");return;
+    }
+    if([op isEqual:@"stop"])[self killEngine];
+    else if([op isEqual:@"send"]){
+        NSString *cmd=a[@"text"];
+        if(!engine.running || ![cmd isKindOfClass:NSString.class] || cmd.length>65536 || [cmd rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location!=NSNotFound ||
+            [cmd rangeOfString:@"^(uci|ucinewgame|isready|quit|go|stop|position|setoption|ponderhit|banmoves)( |$)" options:NSRegularExpressionSearch].location==NSNotFound ||
+            [cmd rangeOfString:@"^setoption +name +(Debug Log File|EvalFile)" options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound){
+            reply(nil,@"无效引擎指令");return;
+        }
+        NSDictionary *timing=nil;
+        if(engineSession&&[cmd hasPrefix:@"go "]){
+            timing=a[@"timing"];
+            if(![timing isKindOfClass:NSDictionary.class]||![timing[@"task"]isKindOfClass:NSString.class]||
+               ![timing[@"role"]isKindOfClass:NSString.class]||[timing[@"task"]length]>100||
+               ![timing[@"task"]length]){reply(nil,@"缺少有效的搜索代号");return;}
+        }
+        if([cmd hasPrefix:@"position fen "]){
+            [self forgetSearch];
+            lastFen=[cmd substringFromIndex:13];lastBest=nil;acceptingBest=NO;
+        }else if([cmd hasPrefix:@"go "]){
+            acceptingBest=YES;lastBest=nil;
+        }else if([cmd isEqual:@"stop"] || [cmd isEqual:@"ucinewgame"] || [cmd isEqual:@"quit"]){
+            // 提前结束当前思考仍需等引擎返回 bestmove。切换局面和取消搜索则撤销旧推荐。
+            BOOL finish=[cmd isEqual:@"stop"]&&[a[@"finish"]boolValue]&&engineSession&&[a[@"session"] isEqual:engineSession];
+            if([cmd isEqual:@"stop"]&&a[@"task"]&&![searchTask isEqual:a[@"task"]]){
+                reply(@YES,nil);return;
+            }
+            if(finish&&[a[@"now"]boolValue])earliestAction=MAX(handStart,handMinimum);
+            BOOL received=lastBest!=nil;
+            if(!finish){acceptingBest=NO;lastBest=nil;}
+            // 已经收过终值的引擎在空闲时不能再次 stop，避免多余回包跨入下一任务。
+            if([cmd isEqual:@"stop"]&&engineSession){
+                if(searchStopSent||received){reply(@YES,nil);return;}
+                searchStopSent=YES;
+            }
+        }
+        if([cmd hasPrefix:@"go "])eyeTime=nil;
+        cmd=Engines::command(profile,cmd);
+        if(!cmd){reply(nil,@"当前引擎无法读取该局面");return;}
+        if(!cmd.length){reply(@YES,nil);return;}
+        @try{[pipeIn.fileHandleForWriting writeData:[[cmd stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];}
+        @catch(NSException *e){reply(nil,@"引擎已停止");return;}
+        if(timing){reply([self beginTiming:timing],nil);return;}
+    }
+    reply(@YES,nil);
+}
 -(void)userContentController:(WKUserContentController*)ctl didReceiveScriptMessage:(WKScriptMessage*)m replyHandler:(Reply)reply {
     if(!m.frameInfo.mainFrame || ![m.frameInfo.request.URL isFileURL] || ![m.body isKindOfClass:NSDictionary.class]){reply(nil,@"不支持的来源");return;}
     NSDictionary *a=m.body;NSString *op=a[@"op"];
+    if([op isEqual:@"bookPick"]){[self openBookFile:reply];return;}
+    if([op isEqual:@"bookLookup"]){[self queryBookFile:a reply:reply];return;}
+    if([op isEqual:@"cloudLookup"]){[self queryCloudBook:a reply:reply];return;}
+    if([op isEqual:@"cloudCancel"]){[cloudTask cancel];cloudTask=nil;reply(@YES,nil);return;}
+    if([op isEqual:@"thermal"]){reply([self thermalLevel],nil);return;}
+    if([op isEqual:@"readMove"]){
+        NSString *phrase=a[@"text"];
+        if(![phrase isKindOfClass:NSString.class]||phrase.length>48){reply(nil,@"播报内容超长");return;}
+        if(!narrator)narrator=[AVSpeechSynthesizer new];
+        if(narrator.speaking)[narrator stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        if(phrase.length){
+            AVSpeechUtterance *voice=[AVSpeechUtterance speechUtteranceWithString:phrase];
+            voice.voice=[AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
+            [narrator speakUtterance:voice];
+        }
+        reply(@YES,nil);return;
+    }
+    if([op isEqual:@"returnToSource"]){
+        if(!stream||(!armedKey&&!continueKey)||[a[@"session"] unsignedIntegerValue]!=sourceSession||
+            CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID))){reply(nil,@"原窗口暂不可见");return;}
+        [self focusSource];reply(@YES,nil);return;
+    }
     if([op isEqual:@"compact"]){
         if(![self setCompactBoard:[a[@"value"] boolValue]]){reply(nil,@"请先退出全屏再切换悬浮棋盘");return;}
         reply(@(compactWindow),nil);return;
@@ -589,34 +756,30 @@ typedef void (^Reply)(id,NSString *);
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
         reply(@YES,nil);return;
     }
-    if([op isEqual:@"start"]){reply(@YES,[self launchEngine:a]);return;}
-    if(([op isEqual:@"send"]||[op isEqual:@"stop"]) && a[@"session"] && ![a[@"session"] isEqual:engineSession]){
-        reply(nil,@"引擎会话已变化");return;
+    if([op isEqual:@"claimSearch"]){
+        // 单步提交须在用户看到终值、单独授权之后绑定同一任务，仍走完整的新帧复核和去重流程。
+        BOOL valid=[searchRole isEqual:@"read"]&&[a[@"key"]isEqual:armedKey]&&[a[@"task"]isEqual:searchTask]&&
+            [a[@"fen"]isEqual:lastFen]&&[a[@"move"]isEqual:lastBest]&&!acceptingBest&&!moveHeld&&stream&&!paused;
+        if(valid){searchRole=@"move";searchArm=armedKey;earliestAction=CACurrentMediaTime();}
+        reply(@{@"ready":@(valid)},nil);return;
     }
-    if([op isEqual:@"stop"])[self killEngine];
-    else if([op isEqual:@"send"]){
-        NSString *cmd=a[@"text"];
-        if(!engine.running || ![cmd isKindOfClass:NSString.class] || cmd.length>65536 || [cmd rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location!=NSNotFound ||
-            [cmd rangeOfString:@"^(uci|ucinewgame|isready|quit|go|stop|position|setoption|ponderhit|banmoves)( |$)" options:NSRegularExpressionSearch].location==NSNotFound ||
-            [cmd rangeOfString:@"^setoption +name +(Debug Log File|EvalFile)" options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound){
-            reply(nil,@"无效引擎指令");return;
+    if([op isEqual:@"promoteSearch"]){reply(@{@"ready":@([self promoteSearch:a])},nil);return;}
+    if([@[@"start",@"send",@"stop"] containsObject:op]){
+        if(!a[@"lane"]){[self engineCommand:a reply:reply];return;}
+        NSInteger seat=[a[@"lane"]integerValue];
+        if((seat!=1&&seat!=2)||![a[@"session"]isKindOfClass:NSString.class]||
+           ([a[@"text"]hasPrefix:@"go "]&&![@[@"compare",@"league"]containsObject:a[@"timing"][@"role"]])){
+            reply(nil,@"独立引擎只允许分析与本地对局");return;
         }
-        if([cmd hasPrefix:@"position fen "]){
-            lastFen=[cmd substringFromIndex:13];lastBest=nil;acceptingBest=NO;
-        }else if([cmd hasPrefix:@"go "]){
-            acceptingBest=YES;lastBest=nil;
-        }else if([cmd isEqual:@"stop"] || [cmd isEqual:@"ucinewgame"] || [cmd isEqual:@"quit"]){
-            // 提前结束当前思考仍需等引擎返回 bestmove。切换局面和取消搜索则撤销旧推荐。
-            BOOL finish=[cmd isEqual:@"stop"]&&[a[@"finish"]boolValue]&&engineSession&&[a[@"session"] isEqual:engineSession];
-            if(!finish){acceptingBest=NO;lastBest=nil;}
+        JieApp *target=seat==1?firstSeat:secondSeat;
+        if(!target){
+            target=[JieApp new];target->relay=self;target->seatNumber=seat;
+            if(seat==1)firstSeat=target;else secondSeat=target;
         }
-        if([cmd hasPrefix:@"go "])eyeTime=nil;
-        cmd=Engines::command(profile,cmd);
-        if(!cmd){reply(nil,@"当前引擎无法读取该局面");return;}
-        if(!cmd.length){reply(@YES,nil);return;}
-        @try{[pipeIn.fileHandleForWriting writeData:[[cmd stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];}
-        @catch(NSException *e){reply(nil,@"引擎已停止");return;}
-    } else if([op isEqual:@"copy"]){
+        [target engineCommand:a reply:reply];
+        return;
+    }
+    if([op isEqual:@"copy"]){
         [NSPasteboard.generalPasteboard clearContents];[NSPasteboard.generalPasteboard setString:a[@"text"] forType:NSPasteboardTypeString];
     } else if([op isEqual:@"paste"]){reply([NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString]?:@"",nil);return;}
     else if([op isEqual:@"pick"])[self pick:nil];
@@ -639,7 +802,12 @@ typedef void (^Reply)(id,NSString *);
         }
     }
     else if([op isEqual:@"pause"]){
-        [self cancelMove:@"已暂停自动走棋"];[self stopNext:@"已暂停跟随"];
+        // 录制模板只暂缓本手，依然绑定同一窗口。用户主动暂停或重新标定时撤销授权。
+        if([a[@"temporary"]boolValue]&&armedKey&&[a[@"session"]unsignedIntegerValue]==sourceSession){
+            if(inputInFlight){reply(nil,@"正在完成本手，请稍后重试");return;}
+            [self holdMove];
+        }else [self cancelMove:@"已暂停自动走棋"];
+        [self stopNext:@"已暂停跟随"];
         paused=[a[@"value"] boolValue];++version;
         [self finishWindowFrame:NULL time:0];
         if(!paused){changed=YES;repeats=1;}
@@ -664,7 +832,7 @@ typedef void (^Reply)(id,NSString *);
         [p beginSheetModalForWindow:window completionHandler:^(NSModalResponse r){
             if(r!=NSModalResponseOK){reply(@"",nil);return;}
             NSString *text=a[@"text"];
-            NSData *data=[a[@"png"] boolValue]?[[NSData alloc]initWithBase64EncodedString:[text componentsSeparatedByString:@","].lastObject options:0]:[text dataUsingEncoding:NSUTF8StringEncoding];
+            NSData *data=([a[@"png"] boolValue]||[a[@"binary"] boolValue])?[[NSData alloc]initWithBase64EncodedString:[text componentsSeparatedByString:@","].lastObject options:0]:[text dataUsingEncoding:NSUTF8StringEncoding];
             NSError *err=nil;
             if([data writeToURL:p.URL options:NSDataWritingAtomic error:&err])reply(p.URL.path,nil);
             else reply(nil,err.localizedDescription?:@"无法写入文件");

@@ -34,7 +34,11 @@
     ++inputEpoch;
     if([a[@"newGame"]boolValue])postedFen=nil;
     mySide=[side isEqual:@"red"]?@"w":@"b";
-    lastBest=nil;lastFen=nil;acceptingBest=NO;verifiedKey=nil;verifiedFrame=nil;
+    // 原局面短暂失焦时保留已绑定的计时与结果，不把同一手重新从零开始算。
+    if([a[@"newGame"]boolValue]||![searchArm isEqual:armedKey]||![searchRole isEqual:@"move"]){
+        lastBest=nil;lastFen=nil;acceptingBest=NO;
+    }
+    verifiedKey=nil;verifiedFrame=nil;
     moveHeld=NO;
     reply(@{@"ready":@YES},nil);
 }
@@ -78,7 +82,7 @@
     reply(armedKey,nil);
 }
 -(BOOL)boundToEngine:(NSDictionary*)a {
-    if(moveHeld || !armedKey || ![a[@"key"] isEqual:armedKey] || !stream || paused || !latest || !engine.running ||
+    if(![self validSearchForPlay:a] || moveHeld || !armedKey || ![a[@"key"] isEqual:armedKey] || !stream || paused || !latest || !engine.running ||
        ![lastBest isEqual:a[@"move"]] || ![lastFen isEqual:a[@"fen"]] || [lastFen isEqual:postedFen])return NO;
     NSArray *parts=[lastFen componentsSeparatedByString:@" "];
     return parts.count>=3 && [parts[1] isEqual:mySide];
@@ -92,6 +96,9 @@
     }
     if(suspended||!latest||inputInFlight||NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
         reply(@{@"retry":@YES,@"waiting":@YES,@"reason":@"等待原投屏回到前台"},nil);return;
+    }
+    if(engineSession&&[searchTask isEqual:a[@"task"]]&&CACurrentMediaTime()<earliestAction){
+        reply(@{@"retry":@YES,@"waiting":@YES,@"reason":@"等待本手到达发送时刻"},nil);return;
     }
     if(![self boundToEngine:a]){
         reply(@{@"retry":@YES,@"rebind":@YES,@"reason":@"引擎着法已过期"},nil);return;

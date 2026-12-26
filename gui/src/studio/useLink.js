@@ -9,6 +9,7 @@ import {
 } from 'vue'
 import { native, windows } from '../native'
 import { decode } from '../vision.js'
+import { timePlan } from './thinking.js'
 import { useSeries } from './useSeries.js'
 import { useWindowPlay } from '../useWindowPlay.js'
 import {
@@ -21,11 +22,21 @@ import {
   initial,
 } from './position.js'
 import { documentFor, recordMoves, append, prune } from './notation.js'
+import {
+  parseTray,
+  reconcilePool,
+  TrayConsensus,
+  removedInHistory,
+} from './inventory.js'
 import { Follower, observed } from './continuity.js'
 import { loadValue, saveValue } from './library.js'
 
 export function useLink({
   result: gameResult,
+  trace,
+  beforeFollow,
+  afterFollow,
+  ensureDecision,
   s,
   prefs,
   pos,
@@ -48,6 +59,8 @@ export function useLink({
     session: null,
     paused: false,
     label: '',
+    poolMessage: '',
+    poolUpdates: 0,
     known: false,
     estimated: false,
     locked: false,
@@ -60,6 +73,11 @@ export function useLink({
     bridged: 0,
     stable: 0,
     seen: 0,
+    windowId: 0,
+    geometry: 0,
+    age: 0,
+    duplicates: 0,
+    weakCells: [],
     pending: null,
     unclear: 0,
     method: '',
@@ -71,6 +89,8 @@ export function useLink({
     region: null,
     profiles: loadValue('profiles', []),
     currentProfile: '',
+    profileClock: null,
+    bindClock: false,
     lastGrid: null,
     latestSeq: 0,
     blockedSeq: null,
@@ -78,6 +98,7 @@ export function useLink({
     manual: false,
     orientation: 'auto',
   })
+  const tray = new TrayConsensus()
   const follower = new Follower()
   const state = shallowRef(null),
     e = engine.ui
@@ -94,11 +115,25 @@ export function useLink({
   )
   const engineView = {
     isEngineLoaded: run,
-    bestMove: toRef(e, 'best'),
+    bestMove: computed(() => e.delivery?.move || ''),
+    ticket: toRef(e, 'delivery'),
+    invalidate: engine.renew,
+    claim(item) {
+      if (
+        e.task !== item.task ||
+        e.role !== 'read' ||
+        e.fen !== item.fen ||
+        e.best !== item.move ||
+        e.phase !== 'ready'
+      )
+        return false
+      e.delivery = { ...item, earliest: performance.now() }
+      return true
+    },
     analysisBaseFen: toRef(e, 'fen'),
     isThinking: computed(() => e.phase === 'thinking'),
     isStopping: computed(() => e.phase === 'stopping'),
-    isPondering: computed(() => false),
+    isPondering: computed(() => ['forecast', 'scout'].includes(e.role)),
   }
   let series
   const actionable = computed(
@@ -119,6 +154,20 @@ export function useLink({
   const control = useWindowPlay({
     native,
     record: event,
+    trace,
+    identity: () => [ui.session, s.doc.id, s.doc.cursor].join('/'),
+    revalidate: (picture, fresh) => {
+      if (!prefs.autoPool || variant.value !== 'jieqi' || !picture?.tray)
+        return true
+      const facts = parseTray(picture.tray, fresh.flipped)
+      const correction = reconcilePool(
+        pos.value,
+        facts,
+        removedInHistory(s.doc),
+      )
+      if (correction.changed) native('retry').catch(() => {})
+      return !correction.changed
+    },
     game,
     engine: engineView,
     mode: toRef(ui, 'mode'),
@@ -128,7 +177,7 @@ export function useLink({
     auto: toRef(prefs, 'auto'),
     warn: computed(() => !actionable.value),
     preview: toRef(ui, 'crop'),
-    analyse: () => refresh(true),
+    analyse: ensureDecision,
     sameFrame: () =>
       actionable.value && state.value?.board === pack(pos.value.cells),
     gap: () => prefs.gap,
@@ -161,7 +210,9 @@ export function useLink({
     waitStart = 0,
     startingBoard = '',
     lastSaved = '',
-    dialogWasPaused = false
+    dialogWasPaused = false,
+    keepControl = false,
+    dialogSession = null
   function event(msg) {
     const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     if (ui.events[0]?.msg !== msg) ui.events.unshift({ time, msg })
@@ -228,7 +279,8 @@ export function useLink({
     if (kind === 'covered') {
       // 临时盖住网格并不能证明对局已结束，原盘恢复清晰后也应能继续走。
       control.hold('画面遮挡中，恢复后自动核对棋盘')
-      stopSearch(false)
+      if (!control.armed.value || ['scout', 'forecast'].includes(e.role))
+        stopSearch(false)
       clearWait()
       ui.message = '结算中，等待下一局'
       return
@@ -260,37 +312,93 @@ export function useLink({
     }
     if (!recheck && round < 5) {
       const session = ui.session
-      recheck = setTimeout(() => {
-        recheck = 0
-        if (
-          ui.mode !== 'live' ||
-          ui.paused ||
-          session !== ui.session ||
-          ui.crop
-        )
-          return
-        round++
-        // 结算弹窗或换关动画会遮住网格，不能因此丢掉与游戏绑定的续盘方案。
-        if (
-          round >= 3 &&
-          ui.region &&
-          ui.currentProfile &&
-          !v &&
-          !control.armed.value &&
-          !control.arming.value &&
-          !series.state.armed &&
-          !series.state.plan &&
-          !gameResult.value
-        ) {
-          ui.region = null
-          ui.currentProfile = ''
-          event('已保存的棋盘位置不匹配，自动重新定位')
-          native('region', { rect: [] }).catch(() => {})
-        } else native('retry').catch(() => {})
-      }, [450, 650, 1100, 1600, 2800][round])
+      recheck = setTimeout(
+        () => {
+          recheck = 0
+          if (
+            ui.mode !== 'live' ||
+            ui.paused ||
+            session !== ui.session ||
+            ui.crop
+          )
+            return
+          round++
+          // 结算弹窗或换关动画会遮住网格，不能因此丢掉与游戏绑定的续盘方案。
+          if (
+            round >= 3 &&
+            ui.region &&
+            ui.currentProfile &&
+            !v &&
+            !control.armed.value &&
+            !control.arming.value &&
+            !series.state.armed &&
+            !series.state.plan &&
+            !gameResult.value
+          ) {
+            ui.region = null
+            ui.currentProfile = ''
+            event('已保存的棋盘位置不匹配，自动重新定位')
+            native('region', { rect: [] }).catch(() => {})
+          } else native('retry').catch(() => {})
+        },
+        [control.armed.value ? 100 : 250, 450, 900, 1400, 2300][round],
+      )
+    }
+  }
+  function syncPool(v, outcome) {
+    if (outcome.kind === 'start') {
+      ui.poolUpdates = 0
+      ui.poolMessage = ''
+    }
+    if (!prefs.autoPool || outcome.soft || v.manualReview || v.uncertain) return
+    const p = follower.current?.p
+    if (!p || p.variant !== 'jieqi' || p.cells.join('') !== v.cells.join(''))
+      return
+    if (
+      outcome.kind === 'same' &&
+      (control.expectedMove() || control.posting())
+    )
+      return
+    if (
+      !['start', 'same', 'move', 'rejoin', 'finishSlide', 'repair'].includes(
+        outcome.kind,
+      )
+    )
+      return
+    const old = outcome.kind === 'start' ? {} : removedInHistory(s.doc)
+    const fixed = reconcilePool(p, v.trayFacts, old)
+    if (!fixed.changed) return
+    const note =
+      fixed.changes.map((row) => row.text).join('、') || '已对齐可见的暗吃身份'
+    ui.poolMessage = '自动校正 · ' + note
+    ui.poolUpdates++
+    trace('暗池校正', { count: fixed.changes.length })
+    event(ui.poolMessage)
+    // 跟随器、实盘节点与引擎 FEN 必须同时更新。补充暗吃证据只改变本手记录，不制造额外走子。
+    Object.assign(p, { pool: fixed.p.pool, captured: fixed.p.captured })
+    if (outcome.kind === 'start') {
+      outcome.p = p
+      if (outcome.openingStep) outcome.openingStep.after = p
+    }
+    if (outcome.steps?.length) {
+      outcome.position = p
+      const last = outcome.steps.at(-1)
+      if (last.after) last.after = p
+    }
+    if (outcome.kind === 'same') {
+      const node = s.doc.nodes[s.doc.cursor]
+      if (node.fen === toFen(p)) return
+      node.fen = toFen(p)
+      delete node.score
+      node.inventory = note
+      s.doc.date = Date.now()
+      control.hold('暗子池已更新，正在重新核对')
+      stopSearch()
+      outcome.inventory = true
     }
   }
   function applyVision(v, outcome) {
+    syncPool(v, outcome)
     const prior = state.value,
       soft = outcome.soft
     if (outcome.kind === 'start') {
@@ -355,6 +463,7 @@ export function useLink({
         s.doc.nodes[s.doc.cursor].fen = toFen({ ...pos.value, turn: first })
         ui.known = true
       }
+      const proof = beforeFollow()
       control.changed(steps, prior, v)
       if (steps.length > 1) ui.bridged += steps.length - 1
       recordMoves(s.doc, steps, 'link')
@@ -367,7 +476,8 @@ export function useLink({
         steps.length > 1 ? '已补齐 ' + steps.length + ' 步' : '已同步'
       event(label + ' · ' + steps.map((x) => x.uci).join(' → '))
       if (steps.length > 1) ui.message = label
-      refresh()
+      trace('同步', { steps: steps.length })
+      afterFollow(proof, steps, soft || v.manualReview)
     } else if (outcome.kind === 'rejoin') {
       control.hold('断流后已接回，正在复核棋盘', false, true)
       append(s.doc, {
@@ -421,7 +531,7 @@ export function useLink({
       locked(v, soft)
       event('棋盘方向已更新')
     } else if (outcome.kind === 'same') {
-      const resume = ui.phase !== 'locked'
+      const resume = ui.phase !== 'locked' || outcome.inventory
       if (!soft && (state.value?.uncertain || state.value?.manualReview))
         state.value = v
       locked(v, soft)
@@ -452,6 +562,30 @@ export function useLink({
       frame.sequence <= ui.blockedSeq
     )
       return
+    // 同一采集序号的缓存重放不能自证稳定，也不能解除一次断流。单张图片仍按只读路径处理。
+    if (
+      !windows &&
+      ui.mode === 'live' &&
+      frame.sequence != null &&
+      ui.latestSeq &&
+      frame.sequence <= ui.latestSeq
+    ) {
+      ui.duplicates++
+      return
+    }
+    ui.windowId = frame.window || 0
+    ui.geometry = frame.geometry || 0
+    ui.age = Math.max(0, +frame.age || 0)
+    if (
+      !windows &&
+      frame.cached &&
+      ui.mode === 'live' &&
+      (!ui.locked || ui.phase !== 'locked' || ui.blockedSeq !== null)
+    ) {
+      ui.duplicates++
+      if (!recheck) pending('等待独立新帧', frame)
+      return
+    }
     ui.latestSeq = frame.sequence || 0
     ui.blockedSeq = null
     ui.seen++
@@ -471,10 +605,47 @@ export function useLink({
       pending(m, frame, null, frame.covered ? 'covered' : 'wait')
       return
     }
+    const code = {
+      K: '帅',
+      k: '将',
+      R: '车',
+      r: '车',
+      C: '炮',
+      c: '炮',
+      P: '兵',
+      p: '卒',
+      A: '仕',
+      a: '士',
+      B: '相',
+      b: '象',
+      N: '马',
+      n: '马',
+      X: '暗',
+      x: '暗',
+      '.': '空',
+    }
+    ui.weakCells = (v.flags || [])
+      .filter((f) => Number.isInteger(f.row) && Number.isInteger(f.col))
+      .map((f) => {
+        const x = f.detected || f.first,
+          y = f.selected || f.second
+        const ix = f.row * 9 + f.col,
+          j = v.flipped ? 89 - ix : ix
+        return {
+          cell: String.fromCharCode(97 + (j % 9)) + (9 - Math.floor(j / 9)),
+          kind: f.kind || '待核对',
+          first: code[x] || '',
+          other: code[y] || '',
+        }
+      })
+      .slice(0, 12)
     ui.method = v.layout ? '整盘分类' : v.jj ? '木纹逐格' : '通用检测'
+    if (prefs.autoPool)
+      v.trayFacts = tray.observe(frame, v, ui.mode === 'image')
     const result = follower.observe(v, {
       variant: variant.value,
       sequence: frame.sequence,
+      requireNew: !windows && ui.mode === 'live',
       photo: ui.mode === 'image',
       preferredTurn: ui.preferredTurn,
       expected: control.expectedForFollow(),
@@ -515,6 +686,9 @@ export function useLink({
     }
     clearWait()
     follower.reset()
+    tray.reset()
+    ui.poolMessage = ''
+    ui.poolUpdates = 0
     startingBoard = ''
     state.value = null
     ui.pending = null
@@ -522,6 +696,8 @@ export function useLink({
     ui.known = false
     ui.locked = false
     ui.manual = true
+    ui.windowId = ui.geometry = ui.duplicates = ui.age = 0
+    ui.weakCells = []
     ui.latestSeq = 0
     ui.blockedSeq = null
     ui.lastSample = null
@@ -546,7 +722,9 @@ export function useLink({
       ui.message = info.message
       ui.detail = ''
       event(info.message)
-      stopSearch(false)
+      if (!control.armed.value || ['scout', 'forecast'].includes(e.role))
+        stopSearch(false)
+      trace('失联')
       return
     }
     if (info.state === 'off' && !ui.mode) {
@@ -561,6 +739,8 @@ export function useLink({
     control.off()
     quiesce()
     resetState()
+    ui.profileClock = null
+    ui.bindClock = false
     ui.route = 'mouse'
     ui.device = ''
     series.stop()
@@ -599,7 +779,7 @@ export function useLink({
     const err = validate(next)
     if (err) return notify(err, true)
     if (pos.value.turn !== color) {
-      if (s.doc.cursor === 0 && !s.doc.nodes[0].children.length) {
+      if (!ui.known && s.doc.cursor === 0 && !s.doc.nodes[0].children.length) {
         s.doc.nodes[0].fen = toFen(next)
         delete s.doc.nodes[0].score
       } else
@@ -672,25 +852,50 @@ export function useLink({
     control.off()
     ui.paused = !ui.paused
     ui.phase = ui.paused ? 'paused' : 'searching'
-    ui.message = ui.paused ? '已暂停跟随' : '正在重新同步'
+    ui.message = ui.paused ? '已暂停跟随 · 自动操作已关闭' : '正在重新同步'
     if (ui.paused) stopSearch(false)
     await safe(() => native('pause', { value: ui.paused }))
   }
-  function pauseForDialog() {
+  function pauseForDialog(type = '') {
     dialogWasPaused = ui.paused
+    dialogSession = ui.session
     clearWait()
-    control.off()
+    keepControl =
+      !windows &&
+      type === 'series' &&
+      control.armed.value &&
+      !control.posting() &&
+      !control.expectedMove()
+    if (keepControl) {
+      control.hold('录制续盘按钮中，返回后重新核对原窗口')
+      if (['forecast', 'scout'].includes(e.role)) stopSearch()
+    } else control.off()
     ui.paused = true
-    return native('pause', { value: true })
+    return native('pause', {
+      value: true,
+      temporary: keepControl,
+      session: ui.session,
+    })
   }
   function resumeDialog() {
     ui.crop = ''
-    if (!ui.mode) return
+    if (!ui.mode || ui.session !== dialogSession) return
     ui.paused = dialogWasPaused
     ui.phase = ui.paused ? 'paused' : 'searching'
-    safe(() => native('pause', { value: ui.paused }))
+    const temporary = keepControl && control.armed.value
+    keepControl = false
+    safe(async () => {
+      await native('pause', {
+        value: ui.paused,
+        temporary,
+        session: ui.session,
+      })
+      if (!ui.paused && ui.mode === 'live') await native('retry')
+    })
   }
   async function crop() {
+    if (control.armed.value || series.state.armed)
+      return notify('请先关闭自动走棋与续盘，再更改棋盘范围')
     try {
       await pauseForDialog()
       ui.crop = await native('preview')
@@ -714,6 +919,8 @@ export function useLink({
     if (state.value)
       follower.anchor(pos.value, state.value, ui.known && !ui.estimated)
     if (!rect.length) {
+      ui.profileClock = null
+      ui.bindClock = false
       if (ui.currentProfile)
         saveValue('profile:' + ui.label + ':' + variant.value, '')
       ui.currentProfile = ''
@@ -744,6 +951,8 @@ export function useLink({
     s.tab = 'link'
     newDocument(documentFor(initial(type)), false, false)
     ui.currentProfile = ''
+    ui.profileClock = null
+    ui.bindClock = false
     ui.orientation = 'auto'
     ui.message = '正在按' + modeTitle(type) + '重新识别'
     await syncReader()
@@ -778,7 +987,11 @@ export function useLink({
       variant: variant.value,
       rect: [...rect],
       orientation: ui.orientation,
+      clock: ui.bindClock
+        ? timePlan(s.roundPlan || ui.profileClock || prefs)
+        : null,
     }
+    ui.profileClock = item.clock
     ui.profiles = [item, ...ui.profiles.filter((p) => p.name !== key)]
     saveValue('profiles', ui.profiles)
     ui.currentProfile = key
@@ -791,6 +1004,8 @@ export function useLink({
     if (variant.value !== item.variant)
       return notify('请先选择' + modeTitle(item.variant))
     ui.currentProfile = item.name
+    ui.bindClock = !!item.clock
+    ui.profileClock = item.clock ? timePlan(item.clock) : null
     ui.orientation = item.orientation || 'auto'
     prefs.reader = item.reader
     prefs.hz = item.hz
@@ -805,6 +1020,8 @@ export function useLink({
     }
   }
   function removeProfile() {
+    ui.profileClock = null
+    ui.bindClock = false
     ui.profiles = ui.profiles.filter((p) => p.name !== ui.currentProfile)
     saveValue('profiles', ui.profiles)
     ui.currentProfile = ''
@@ -838,13 +1055,20 @@ export function useLink({
       series.state.checkingButton
     )
       return
-    if (!control.armed.value && !series.state.armed) return
+    if (
+      !control.armed.value &&
+      !series.state.armed &&
+      !['settling', 'soft', 'lost', 'covered', 'searching'].includes(ui.phase)
+    )
+      return
     if (!actionable.value || series.state.triggered) {
       const now = performance.now()
       if (
         !recheck &&
-        now - lastProbe > 1800 &&
-        (['soft', 'settling', 'covered', 'lost'].includes(ui.phase) ||
+        now - lastProbe > (control.armed.value ? 1050 : 2500) &&
+        (['soft', 'settling', 'covered', 'lost', 'searching'].includes(
+          ui.phase,
+        ) ||
           series.state.triggered)
       ) {
         lastProbe = now
@@ -871,7 +1095,9 @@ export function useLink({
       ui.message = '共享流暂时中断，正在尝试恢复'
       event(ui.message)
       control.hold('共享流暂时中断，正在自动恢复')
-      stopSearch(false)
+      if (!control.armed.value || ['scout', 'forecast'].includes(e.role))
+        stopSearch(false)
+      trace('断流')
     }
     samples()
   })
@@ -890,6 +1116,28 @@ export function useLink({
     series,
     state,
     actionable,
+    submitOnce: () => {
+      if (
+        windows ||
+        !actionable.value ||
+        control.armed.value ||
+        control.arming.value ||
+        series.state.armed ||
+        e.role !== 'read' ||
+        e.phase !== 'ready' ||
+        !e.best ||
+        e.fen !== toFen(pos.value) ||
+        turn.value !== control.side.value
+      )
+        return notify('请先收束我方实盘分析，关闭其他自动操作')
+      const item = { task: e.task, move: e.best, fen: e.fen }
+      if (
+        window.confirm(
+          '仅向已选窗口提交 ' + item.move + ' 这一手？回读后将自动关闭。',
+        )
+      )
+        control.toggle(item)
+    },
     syncReader,
     switchVariant,
     follow: (id) =>
@@ -898,6 +1146,8 @@ export function useLink({
         await native('follow', { id })
       }),
     action,
+    returnToSource: () =>
+      safe(() => native('returnToSource', { session: ui.session })),
     stop,
     pause,
     crop,

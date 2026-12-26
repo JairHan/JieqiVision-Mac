@@ -13,7 +13,6 @@ import {
   side,
   opp,
   team,
-  keys,
   homeBack,
   advance,
   drawPiece,
@@ -25,7 +24,6 @@ import {
   destinations,
   asMove,
   keyOf,
-  darkCount,
 } from './position.js'
 import {
   documentFor,
@@ -36,9 +34,6 @@ import {
   recordMoves,
   promote,
   prune,
-  readText,
-  readDocument,
-  pgn,
   grade,
 } from './notation.js'
 import {
@@ -54,15 +49,36 @@ import {
   deleteGame,
 } from './library.js'
 import { modelKey, selectedModel, models } from './models.js'
-import { createEngine } from './engine.js'
 import {
-  isOpponentTurn,
-  ownSideFor,
-  shouldSkipOpponentSearch,
-} from './analysisPolicy.js'
+  mirror,
+  conflicts,
+  darkEvent,
+  correctDark,
+  perspectiveOf,
+  metadataOf,
+  takeEvaluation,
+  chooseEvaluation,
+} from './records.js'
+import { useStudyTools } from './studyTools.js'
+import { loadPrefs, savePrefs, createJournal } from './workbench.js'
+import {
+  bound,
+  decisionPlan,
+  timePlan,
+  readPlan,
+  playingPlan,
+  prediction,
+  responseBranch,
+  hit,
+} from './thinking.js'
+import { createEngine } from './engine.js'
+import { isOpponentTurn, ownSideFor } from './analysisPolicy.js'
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
-import { readXQF, convertXQFToJieqiNotation } from '../utils/xqf'
+import { useLab } from './useLab.js'
+import { useSources } from './useSources.js'
+import { libraryV3, chooseOpening } from './opening.js'
+import { useArchive } from './useArchive.js'
 
 export function useStudio() {
   const prefs = reactive({
@@ -97,11 +113,26 @@ export function useStudio() {
       autoCollectGames: true,
       blind: false,
     },
-    ...loadValue('prefs', {}),
+    ...loadPrefs(windows),
   })
   if (!['jieqi', 'xiangqi'].includes(prefs.variant)) prefs.variant = 'jieqi'
   const s = reactive({
     compact: false,
+    roundPlan: null,
+    lowPowerHold: false,
+    analysisFilter: false,
+    ponder: {
+      move: '',
+      label: '',
+      reason: '',
+      active: false,
+      hits: 0,
+      misses: 0,
+    },
+    own: 'red',
+    unsaved: 0,
+    thermal: 'normal',
+    queuedEngine: '',
     solved: loadValue('solved', {}),
     doc: restored(prefs.variant),
     tab: 'analysis',
@@ -120,6 +151,8 @@ export function useStudio() {
     preview: null,
     review: null,
     book: loadValue('book', {}),
+    banks: loadValue('books-v3', libraryV3(loadValue('book', {}))),
+    previousBank: null,
     shelf: [],
     query: '',
     form: {},
@@ -134,20 +167,46 @@ export function useStudio() {
   const current = computed(() => s.doc.nodes[s.doc.cursor])
   const line = computed(() => lineOf(s.doc))
   const activePos = computed(() => s.editing || s.preview?.p || pos.value)
-  const book = computed(() => bookRows(pos.value, s.book))
+  const book = computed(() =>
+    windows ? bookRows(pos.value, s.book) : sources.rows.value,
+  )
+  function commitBanks(next, title) {
+    if (!saveValue('books-v3', next)) {
+      notify('开局库容量不足，本次写入已取消', true)
+      return false
+    }
+    s.previousBank = { state: s.banks, title }
+    s.banks = next
+    notify(title)
+    return true
+  }
+  function undoBank() {
+    const last = s.previousBank
+    if (!last) return
+    if (saveValue('books-v3', last.state)) {
+      s.banks = last.state
+      s.previousBank = null
+      notify('已撤回上次棋库操作')
+    } else notify('暂时无法恢复开局库', true)
+  }
   // 玩家在棋盘上点选一枚子后，可限定只比较这枚子的合法走法。
-  function analysePiece() {
-    if (s.selected < 0 || !playable()) return
-    const options = destinations(pos.value, s.selected).map((j) =>
-      asMove(s.selected, j),
-    )
-    if (!options.length) return notify('此子没有合法着法')
+  function inspectSquare(i, kind = 'from') {
+    if (i < 0 || !playable()) return
+    const p = pos.value
+    const options =
+      kind === 'from'
+        ? destinations(p, i).map((j) => asMove(i, j))
+        : moves(p).filter((m) => (parseMove(m)[1] === i) === (kind === 'to'))
+    if (!options.length) return notify('指定范围内没有合法着法')
     s.selected = -1
     stopSearch()
     runSearch(true, { only: options }, true)
   }
+  function analysePiece() {
+    inspectSquare(s.selected)
+  }
   const targets = computed(() =>
-    s.selected < 0 ? [] : destinations(pos.value, s.selected),
+    s.selected < 0 ? [] : destinations(activePos.value, s.selected),
   )
   const check = computed(() => inCheck(pos.value))
   const variant = computed(() => s.doc.variant)
@@ -163,7 +222,52 @@ export function useStudio() {
     disposed = false
   // 这是当前工作台的状态，不随自动存档或用户偏好恢复。打谱区实际落子、跳步或明确分析才激活。
   let localReady = false
+  const journal = createJournal()
+  const trace = (topic, data = {}) => {
+    if (!prefs.diagnostic) return
+    journal.record(
+      {
+        doc: s.doc.id,
+        variant: variant.value,
+        engine: e.model,
+        turn: pos.value.turn,
+        side: mySide.value,
+        frame: link.ui.latestSeq,
+        ply: s.doc.cursor,
+        signal: link.ui.phase,
+        mode: link.ui.mode || 'local',
+      },
+      topic,
+      data,
+    )
+  }
+  function exportJournal() {
+    return safe(async () => {
+      const ok = await native('save', {
+        text: journal.json(),
+        name: '棋眸-本机诊断.json',
+      })
+      if (ok) notify('已导出脱敏诊断')
+    })
+  }
   const engine = createEngine(native, prefs, {
+    trace,
+    nativeClock: !windows,
+    threadLimit: () =>
+      s.thermal === 'critical' ? 1 : s.thermal === 'serious' ? 2 : 8,
+    ready: () => {
+      s.lastEngine = ''
+    },
+    failed: () => {
+      if (s.lastEngine && s.lastEngine !== model.value.id) {
+        const previous = s.lastEngine
+        s.lastEngine = ''
+        prefs[modelKey(variant.value)] = previous
+        engine.standby(variant.value, true)
+        notify('新引擎握手失败，已恢复原引擎', true)
+        refresh()
+      }
+    },
     keepAlive: () =>
       !!(
         link?.control.armed.value &&
@@ -173,7 +277,7 @@ export function useStudio() {
     onDisconnect: () => {
       // 走棋授权针对窗口，引擎断开只撤销旧搜索；重新握手后由走棋模块重新绑定当前局面。
       link?.control.hold('引擎重连中，恢复后自动复核')
-      if (s.ai !== 'off') s.ai = 'off'
+      if (s.ponder.active) resetPrediction('引擎重连，预测已撤销')
     },
   })
   const e = engine.ui
@@ -182,18 +286,32 @@ export function useStudio() {
     const mode = variant.value
     if (id === model.value.id || !models[mode].some((m) => m.id === id)) return
     if (s.review || s.training || s.preview) return
-    // 切换保持棋盘与棋谱，旧引擎的着法和控制票据一并失效。
-    link.control.off('已切换引擎，请确认后再开启自动走棋')
-    if (link.series.state.armed) link.series.stop('切换引擎后请重新开启续盘')
+    if (
+      link.control.posting() ||
+      link.control.expectedMove() ||
+      link.control.once.value
+    ) {
+      s.queuedEngine = id
+      return notify('上一手确认后切换引擎')
+    }
+    s.lastEngine = model.value.id
+    link.control.hold('更换引擎，握手后复核当前局面')
     stopSearch()
     prefs[modelKey(mode)] = id
     engine.standby(mode, true)
+    if (link.ui.mode === 'live' && link.ui.locked && link.ui.known)
+      engine.wake(mode)
     refresh()
     notify('已切换至 ' + model.value.name)
   }
   const evalOf = computed(() => {
     if (skippedOpponent.value) return null
-    if (e.fen === current.value.fen) {
+    if (
+      e.fen === current.value.fen &&
+      !['scout', 'forecast'].includes(e.role)
+    ) {
+      if (e.live[0] && !e.best)
+        return { ...e.live[0], move: e.live[0].pv[0], live: true }
       if (e.pv[0]) return { ...e.pv[0], move: e.best || e.pv[0].pv[0] }
       // 新一轮搜索只展示最终结果。不要回退到上一次保存的评分，否则评分
       // 与候选会短暂来自不同轮次。
@@ -201,6 +319,26 @@ export function useStudio() {
         return null
     }
     return current.value.score?.model === e.model ? current.value.score : null
+  })
+  // 等待应手或预测时只在分数条延续最近实盘估值，并明确标成上手。主推荐不会借用历史结果。
+  const meterScore = computed(() => {
+    if (s.editing || s.training || s.preview || s.review) return null
+    if (evalOf.value) return { ...evalOf.value, previous: false }
+    const at = current.value
+    if (at.score?.model === e.model) return { ...at.score, previous: false }
+    if (
+      link.ui.mode &&
+      at.parent >= 0 &&
+      at.move &&
+      !at.reveal &&
+      !at.capture &&
+      !at.pair
+    ) {
+      const prior = s.doc.nodes[at.parent]?.score
+      if (prior?.model === e.model && !prior.mate)
+        return { ...prior, previous: true }
+    }
+    return null
   })
   const result = computed(() => {
     if (s.doc.result !== '*' && !current.value.children.length)
@@ -252,7 +390,16 @@ export function useStudio() {
     if (!saveValue('last:' + variant.value, s.doc))
       notify('自动保存空间不足，请导出棋谱', true)
   }
-  watch(prefs, () => saveValue('prefs', prefs), { deep: true })
+  watch(
+    prefs,
+    () => {
+      if (!savePrefs(prefs, windows) && !s.prefError) {
+        s.prefError = true
+        notify('偏好未能写入，当前会话仍可使用', true)
+      }
+    },
+    { deep: true },
+  )
   watch(
     () => [
       s.doc.cursor,
@@ -274,6 +421,7 @@ export function useStudio() {
   watch(
     () => s.doc.cursor,
     () => {
+      if (s.preview?.detached && link.ui.mode) return
       s.selected = -1
       s.preview = null
     },
@@ -292,6 +440,9 @@ export function useStudio() {
   function stopSearch(reset = true, keepResult = false) {
     clearTimeout(aiTimer)
     ++job
+    resetPrediction()
+    lastAnswer = null
+    s.analysisFilter = false
     engine.cancel(reset, keepResult)
     s.analysisMode = ''
   }
@@ -326,7 +477,7 @@ export function useStudio() {
       !s.training &&
       !s.review &&
       !s.pending &&
-      !s.preview &&
+      (!s.preview || s.preview.detached) &&
       !disposed &&
       !link.ui.paused &&
       (!link.ui.mode ||
@@ -340,30 +491,80 @@ export function useStudio() {
       !result.value
     )
   }
+  const handPlan = computed(() =>
+    timePlan(s.roundPlan || link.ui.profileClock || prefs),
+  )
+  const sessionKey = () =>
+    [
+      link.ui.session,
+      s.doc.id,
+      s.doc.variant,
+      model.value.id,
+      link.control.side.value,
+      prefs.threads,
+      prefs.hash,
+      prefs.pv,
+    ].join('|')
+  let lastAnswer = null,
+    branch = null,
+    stoppedAt = '',
+    handId = 0
+  const anchored = () => s.doc.id + '/' + s.doc.cursor + '/' + current.value.fen
+  const autoHand = () =>
+    link.control.armed.value &&
+    !link.control.once.value &&
+    !link.ui.estimated &&
+    link.control.side.value === pos.value.turn
+  function remember(answer, node = current.value) {
+    if (!answer) return
+    saveScore(node, answer.main, answer.move)
+    lastAnswer = { answer, anchor: anchored(), context: sessionKey() }
+  }
+  function resetPrediction(reason = '') {
+    branch = null
+    Object.assign(s.ponder, { move: '', label: '', reason, active: false })
+  }
+  function endRead() {
+    if (
+      e.role === 'read' &&
+      e.fen === current.value.fen &&
+      !s.review &&
+      !s.training &&
+      !s.analysisFilter &&
+      e.pv[0]
+    )
+      saveScore(current.value, e.pv[0])
+  }
   function runSearch(force = false, extra = {}, manual = false) {
-    if (!shouldAuto()) return
+    if (!shouldAuto() || link.control.once.value || link.control.expectedMove())
+      return
     if (!link.ui.mode) {
       if (force || playerAI()) localReady = true
       if (!localReady) return
     }
-    // 新局等待走棋模块重新绑定时，由绑定成功后的分析请求启动搜索，避免抢先对上一局发 go。
-    if (link.control.held.value && !link.ui.estimated && !force) return
-    // 对方回合可只维持引擎握手，让窗口走棋授权立即可用。手动分析不受这个开关限制。
+    const linked = link.ui.mode === 'live',
+      player = playerAI()
+    const decision = linked && autoHand()
+    const p = pos.value,
+      at = toFen(p)
+    if (!manual && stoppedAt === anchored() && !player && !decision) return
+    if (link.control.held.value && !link.ui.estimated) return
     if (
-      (!force && !prefs.auto && !playerAI()) ||
-      shouldSkipOpponentSearch({
-        ...perspective.value,
-        turn: pos.value.turn,
-        analyzeOpponent: prefs.analyzeOpponent,
-        manual,
-      })
-    ) {
-      if (link.ui.mode === 'live' && e.phase === 'off')
-        engine.wake(variant.value)
+      decision &&
+      !extra.only &&
+      (engine.running('move', at) || e.delivery?.fen === at)
+    )
+      return
+    if (branch && !manual) return
+    if (!force && !prefs.auto && !player && !decision) return
+    const ownOnly =
+      windows || link.control.armed.value
+        ? !prefs.analyzeOpponent
+        : prefs.myOnly
+    if (!player && !decision && !manual && ownOnly && opponentTurn.value) {
+      if (linked && e.phase === 'off') engine.wake(variant.value)
       return
     }
-    const p = pos.value,
-      player = playerAI()
     const token = ++job,
       doc = s.doc,
       index = doc.cursor,
@@ -372,61 +573,72 @@ export function useStudio() {
       token === job &&
       doc === s.doc &&
       index === doc.cursor &&
-      node.fen === current.value.fen &&
+      at === current.value.fen &&
       !disposed
     if (player && prefs.book) {
-      const hit = book.value.find((b) => b.own && b.priority > 0)
-      if (hit) {
+      // 只有明确启用用库的本地电脑会等一次磁盘查询。云库、拆棋和外部托管不走此路径。
+      if (!windows && !extra.bookChecked && sources.disk.value) {
+        s.analysisMode = '查询本机棋库'
+        sources.readForPlayer().then(() => {
+          if (ok() && playerAI() && shouldAuto())
+            runSearch(force, { ...extra, bookChecked: true }, manual)
+        })
+        return
+      }
+      const chosen = windows
+        ? book.value.find((b) => b.own && b.priority > 0)
+        : chooseOpening(book.value, prefs.bookPolicy)
+      if (chosen) {
         aiTimer = setTimeout(() => {
-          if (ok() && playerAI()) move(hit.move, 'book')
+          if (ok() && playerAI() && shouldAuto()) move(chosen.move, 'book')
         }, 280)
         return
       }
     }
-    s.analysisMode = extra.only ? '指定棋子' : player ? '电脑思考' : '局面分析'
-    const settings = {
-      mode: prefs.mode,
-      depth: prefs.depth,
-      ms: prefs.ms,
-      pv: player ? 1 : prefs.pv,
-      ...extra,
-    }
-    // 人机对局只把该方可知的暗池交给引擎。对手暗吃的己方子身份不可用于推荐。
-    if (s.ai !== 'off' && p.variant === 'jieqi') {
-      const view = { ...p, pool: { ...p.pool }, captured: { ...p.captured } }
-      for (const c of keys(p.turn)) {
-        if (darkCount(p.cells, p.turn))
-          view.pool[c] = (p.pool[c] || 0) + (p.captured[c] || 0)
-        delete view.captured[c]
-      }
-      settings.engineFen = toFen(view)
-    }
-    if ((player || link.control.armed.value) && settings.mode === 'infinite')
+    const settings = windows
+      ? {
+          mode: prefs.mode,
+          depth: prefs.depth,
+          ms: prefs.ms,
+          pv: player ? 1 : prefs.pv,
+          role: decision ? 'move' : player ? 'ai' : 'read',
+        }
+      : decision
+        ? decisionPlan(p, prefs, s.roundPlan || link.ui.profileClock)
+        : player
+          ? playingPlan(
+              prefs,
+              s.playClock.active ? s.playClock[p.turn] * 1000 : Infinity,
+            )
+          : readPlan(prefs)
+    if (windows && (player || decision) && settings.mode === 'infinite')
       settings.mode = 'time'
-    if (
-      link.control.armed.value &&
-      p.turn === link.control.side.value &&
-      !link.ui.estimated
-    ) {
-      // 只在托管我方时限定思考时间。固定深度可能长时间没有完整主线，不能无限等待。
-      // 固定用时先让引擎自行结束，超过给定时长一秒再请求交回当前最佳着法。
+    if (windows && decision)
       settings.finishMs =
-        settings.mode === 'depth'
-          ? prefs.autoDepthMs
-          : Number(settings.ms) + 1000
-    }
-    if (player && s.playClock.active) {
-      settings.mode = 'time'
+        settings.mode === 'depth' ? prefs.autoDepthMs : +settings.ms + 1000
+    if (windows && player && s.playClock.active)
       settings.ms = Math.min(
         settings.ms,
         Math.max(100, (s.playClock[p.turn] * 1000) / 14),
       )
-    }
-    if (player && settings.mode === 'time')
-      settings.ms = Math.max(220, settings.ms)
+    Object.assign(settings, extra)
+    if (decision && !windows) settings.hand = sessionKey() + '|' + anchored()
+    s.analysisFilter = !!extra.only
+    s.analysisMode = extra.only
+      ? '限定搜索'
+      : player
+        ? '电脑思考'
+        : decision
+          ? '我方思考'
+          : '局面分析'
+    // 本地人机与试走视角只使用行棋者可知的暗吃。实际连线用所执一方的可见局面。
+    if (s.ai !== 'off' && p.variant === 'jieqi')
+      settings.engineFen = toFen(perspectiveOf(p, p.turn))
+    settings.newGame = handId !== doc.id
+    handId = doc.id
     engine.search(p, settings).then((answer) => {
       if (!ok()) return
-      s.analysisMode = extra.only ? '指定棋子' : ''
+      s.analysisMode = extra.only ? '限定搜索' : ''
       if (!answer) {
         if (player) {
           s.ai = 'off'
@@ -434,49 +646,305 @@ export function useStudio() {
         }
         return
       }
-      if (!extra.only) saveScore(node, answer.main, answer.move)
+      if (!extra.only) remember(answer, node)
       if (player && playerAI() && shouldAuto()) {
         aiTimer = setTimeout(() => {
           if (ok() && playerAI() && shouldAuto()) move(answer.move, 'engine')
-        }, 135)
+        }, 100)
       }
     })
+  }
+  function ensureDecision(reason) {
+    if (
+      !link.control.armed.value ||
+      link.control.once.value ||
+      link.control.expectedMove()
+    )
+      return
+    if (reason === 'armed') {
+      stoppedAt = ''
+      engine.clearHand()
+    }
+    if (autoHand()) {
+      if (
+        engine.running('move', current.value.fen) ||
+        e.delivery?.fen === current.value.fen
+      )
+        return
+    } else if (branch || engine.running('read', current.value.fen)) return
+    refresh(true)
   }
   function refresh(force = false) {
     stopSearch()
     engine.standby(variant.value)
     runSearch(force)
   }
+  function predictionAllowed() {
+    return (
+      !windows &&
+      prefs.background &&
+      !s.lowPowerHold &&
+      link.control.armed.value &&
+      !link.control.held.value &&
+      !link.control.once.value &&
+      link.actionable.value &&
+      !result.value &&
+      !link.control.expectedMove() &&
+      shouldAuto()
+    )
+  }
+  function beforeFollow() {
+    const answer =
+      lastAnswer?.context === sessionKey() && lastAnswer.anchor === anchored()
+        ? lastAnswer.answer
+        : null
+    const before = pos.value
+    endRead()
+    return {
+      before,
+      answer,
+      expected: link.control.expectedMove(),
+      direction: link.control.side.value,
+      index: s.doc.cursor,
+    }
+  }
+  function prepareReply(p, next) {
+    if (next.move) {
+      const forecast = {
+        ...next,
+        context: sessionKey(),
+        index: s.doc.cursor,
+        claim: '',
+      }
+      branch = forecast
+      const token = ++job
+      const label = notation(p, next.move)
+      Object.assign(s.ponder, {
+        active: true,
+        move: next.move,
+        label,
+        reason: '等待对方应手',
+      })
+      s.analysisMode = '后台思考'
+      link.event('后台思考 · 预计 ' + label)
+      const result = engine.search(next.p, {
+        mode: 'infinite',
+        role: 'forecast',
+        pv: 1,
+        detail: '预计 ' + label,
+      })
+      forecast.task = e.task
+      result.then((value) => {
+        if (token !== job || branch !== forecast || disposed) return
+        const valid =
+          value &&
+          forecast.claim === anchored() &&
+          forecast.fen === current.value.fen &&
+          forecast.context === sessionKey() &&
+          link.control.armed.value &&
+          autoHand()
+        branch = null
+        s.analysisMode = ''
+        if (valid) {
+          remember(value)
+          resetPrediction('已按命中结果取招')
+        } else {
+          resetPrediction('后台分支已撤销')
+          engine.renew()
+          if (shouldAuto() && !link.control.held.value) runSearch()
+        }
+      })
+      return
+    }
+  }
+  function afterFollow(proof, steps, soft) {
+    const { before, answer, expected, direction, index } = proof
+    const p = pos.value
+    if (branch && !branch.scout) {
+      const prev = branch
+      const matches =
+        predictionAllowed() &&
+        prefs.fastHit &&
+        prev.index === index &&
+        e.task === prev.task &&
+        hit(prev, {
+          steps,
+          before: toFen(before),
+          position: p,
+          uncertain: soft,
+          context: sessionKey(),
+        })
+      if (matches) {
+        prev.claim = anchored()
+        s.ponder.active = false
+        s.ponder.hits++
+        s.ponder.reason = '预测命中，正在取正式着法'
+        s.analysisMode = '预测命中'
+        link.event(s.ponder.reason)
+        engine.promote(prev.task, prev.fen, handPlan.value.minMs).then((ok) => {
+          if (!ok && branch === prev && prev.claim === anchored()) {
+            resetPrediction('命中未能取回终值，已转普通手')
+            refresh()
+          }
+        })
+        return
+      }
+      if (
+        steps[0]?.uci === prev.move &&
+        p.turn === direction &&
+        !soft &&
+        !prefs.fastHit &&
+        prev.fen === toFen(p)
+      ) {
+        s.ponder.hits++
+        link.event('预测命中，仍按本手方案用时')
+      } else {
+        s.ponder.misses++
+        trace('预测失效')
+        link.event('实际局面与预测不同，按真盘重新思考')
+      }
+    }
+    stopSearch()
+    if (
+      !soft &&
+      predictionAllowed() &&
+      steps.length === 1 &&
+      before.turn === direction &&
+      p.turn !== direction &&
+      expected === steps[0].uci &&
+      answer?.move === expected
+    ) {
+      const history = pathTo(s.doc, index).map((i) => keyOf(stateOf(s.doc, i)))
+      const next = prediction(before, answer, p, history)
+      if (next.move) return prepareReply(p, next)
+      if (next.scout) {
+        // 部分内核不输出 ponder。若我方刚翻子，旧主线也已经失效，先从已确认的 P1 独立短算对方选择。
+        // 不往实战节点写分，不以此结果落子。对手先走则按真盘正常计时。
+        const token = ++job
+        const scout = {
+          scout: true,
+          index: s.doc.cursor,
+          context: sessionKey(),
+          from: anchored(),
+        }
+        branch = scout
+        Object.assign(s.ponder, {
+          active: true,
+          move: '',
+          label: '寻找应手',
+          reason: '以新局面估计对手选择',
+        })
+        s.analysisMode = '寻找应手'
+        trace('估计应手')
+        engine
+          .search(p, {
+            role: 'scout',
+            pv: 1,
+            mode: 'time',
+            ms: 240,
+            finishMs: 240,
+            engineFen: toFen(perspectiveOf(p, p.turn)),
+          })
+          .then((choice) => {
+            if (token !== job || branch !== scout || disposed) return
+            branch = null
+            s.analysisMode = ''
+            const ready =
+              choice &&
+              scout.from === anchored() &&
+              scout.context === sessionKey() &&
+              predictionAllowed()
+            const candidate = ready
+              ? responseBranch(p, choice.move, history)
+              : { reason: '实盘变化，等待确认' }
+            if (candidate.move) return prepareReply(p, candidate)
+            resetPrediction(candidate.reason)
+            engine.clearResult()
+            if (shouldAuto() && !link.control.held.value) runSearch()
+          })
+        return
+      }
+      s.ponder.reason = next.reason
+      link.event(next.reason)
+    }
+    runSearch()
+  }
   function toggleSearch() {
     if (s.review) return stopReview()
-    if (s.editing || s.training || s.pending) return
-    if (link.control.armed.value) link.control.off('已停止分析')
-    if (e.phase === 'thinking' || e.phase === 'stopping') {
-      // 手动停止时保留停止瞬间已算出的最好结果；取消或换局面不会走这里。
-      const saveCurrent =
-        s.analysisMode === '局面分析' &&
-        e.fen === current.value.fen &&
-        e.phase === 'thinking'
+    if (
+      s.editing ||
+      s.training ||
+      s.pending ||
+      s.autoReplay ||
+      link.control.once.value
+    )
+      return
+    if (!windows && link.control.armed.value) {
+      if (autoHand())
+        return notify('本手正在托管，可选择立即出招或关闭自动走棋')
+      if (link.control.expectedMove()) return notify('正在等待投屏确认')
+      // 主动查看对手实盘时，暂停这一条预测。下一手仍按用户的后台偏好继续，不撤销托管。
+      if (branch) {
+        stopSearch()
+        runSearch(true, {}, true)
+        return
+      }
+    }
+    if (
+      e.phase === 'thinking' ||
+      e.phase === 'stopping' ||
+      e.phase === 'booting' ||
+      e.phase === 'recovering'
+    ) {
+      if (e.phase === 'stopping') return
+      stoppedAt = anchored()
+      endRead()
       stopSearch(false, true)
-      if (saveCurrent && e.pv[0]) saveScore(current.value, e.pv[0])
       s.ai = 'off'
       return
     }
-    if (result.value) {
-      notify(result.value)
-      return
-    }
-    if (link.ui.mode && !link.ui.known) {
-      notify('请选择轮到哪方走棋')
-      return
-    }
+    if (result.value) return notify(result.value)
+    if (link.ui.mode && !link.ui.known) return notify('请选择轮到哪方走棋')
+    stoppedAt = ''
     runSearch(true, {}, true)
   }
+  function forceNow() {
+    if (
+      e.phase !== 'thinking' ||
+      ['scout', 'forecast'].includes(e.role) ||
+      link.control.expectedMove()
+    )
+      return
+    if (e.role === 'move' && !windows && link.control.armed.value)
+      link.returnToSource()
+    engine.finishNow()
+  }
+  function backgroundChanged() {
+    if (branch && (!prefs.background || s.lowPowerHold) && !branch.claim)
+      refresh()
+  }
+  function emergency() {
+    link.control.off('已紧急停止')
+    link.series.stop('已紧急停止')
+    stopSearch()
+    s.ai = 'off'
+    stoppedAt = anchored()
+    notify('自动走棋和续盘已停止')
+  }
+  function excludeTop() {
+    if (!playable() || !evalOf.value?.move) return
+    const allowed = moves(pos.value).filter((m) => m !== evalOf.value.move)
+    if (!allowed.length) return notify('只有一种合法着法')
+    stopSearch()
+    runSearch(true, { only: allowed }, true)
+  }
+
   function startAi(color) {
     if (link.ui.mode || s.editing || s.pending || s.training) return
     if (result.value && color !== 'off')
       return notify('当前棋局已结束，请新建棋局')
     s.ai = color
+    if (color === 'red' || color === 'black') s.own = opp(color)
     s.modal = ''
     stopReview()
     stopReplay()
@@ -488,10 +956,22 @@ export function useStudio() {
   function newDocument(doc, flipped = false, analyse = true) {
     quiesce()
     if (prefs.variant !== doc.variant) {
+      if (!windows) {
+        saveValue('timing:' + prefs.variant, timePlan(prefs))
+        Object.assign(
+          prefs,
+          timePlan(loadValue('timing:' + doc.variant, prefs)),
+        )
+      }
       saveValue('reader:' + prefs.variant, prefs.reader)
       prefs.reader = loadValue('reader:' + doc.variant, 'auto')
     }
     s.doc = doc
+    s.own = flipped ? 'black' : 'red'
+    s.roundPlan = null
+    s.queuedEngine = ''
+    stoppedAt = ''
+    s.ponder.hits = s.ponder.misses = 0
     prefs.variant = doc.variant
     s.flipped = flipped
     s.modal = ''
@@ -503,6 +983,10 @@ export function useStudio() {
     }
     persist()
   }
+  const unsent = new Map()
+  function retryArchive() {
+    for (const doc of [...unsent.values()]) archive(doc, true)
+  }
   async function archive(doc = s.doc, explicit = false) {
     if (
       !explicit &&
@@ -511,9 +995,13 @@ export function useStudio() {
       return
     try {
       await saveGame(doc)
+      unsent.delete(doc.id)
+      s.unsaved = unsent.size
       if (explicit) notify('已保存到本机棋谱库')
     } catch {
-      notify('棋谱库存储不可用，请导出 JSON 文件保留对局', true)
+      unsent.set(doc.id, JSON.parse(JSON.stringify(doc)))
+      s.unsaved = unsent.size
+      notify('棋谱库暂不可用，点击底栏可以重试保存', true)
     }
   }
   function leave() {
@@ -537,6 +1025,7 @@ export function useStudio() {
     newDocument(documentFor(initial(type)), sideDown === 'black', false)
     s.tab = 'analysis'
     s.ai = ai
+    if (ai === 'red' || ai === 'black') s.own = opp(ai)
     resetClock()
     link.syncReader()
     refresh()
@@ -599,6 +1088,19 @@ export function useStudio() {
       return
     }
     if (s.compact) return
+    if (s.preview && !windows) {
+      const p = s.preview.p
+      if (i === s.selected) {
+        s.selected = -1
+        return
+      }
+      if (side(p.cells[i]) === p.turn) {
+        s.selected = i
+        return
+      }
+      if (s.selected >= 0) study.trialMove(asMove(s.selected, i))
+      return
+    }
     if (!playable()) {
       if (s.preview) s.preview = null
       else if (link.ui.mode) notify('跟随中，请先停止连线再编辑本局')
@@ -658,6 +1160,7 @@ export function useStudio() {
     const after = advance(p, uci, reveal, capture)
     s.pending = null
     if (s.playClock.active) s.playClock[p.turn] += Number(prefs.inc || 0)
+    endRead()
     recordMoves(
       s.doc,
       [{ uci, reveal, capture, taken: p.cells[to], after }],
@@ -722,7 +1225,16 @@ export function useStudio() {
     jump(current.value.children[0])
   }
   function undo() {
-    if (link.ui.mode || !s.doc.cursor) return
+    if (
+      link.ui.mode ||
+      !s.doc.cursor ||
+      s.training ||
+      s.review ||
+      s.pending ||
+      s.editing
+    )
+      return
+    const keep = s.ai
     let id = current.value.parent
     if (
       s.ai !== 'off' &&
@@ -732,6 +1244,10 @@ export function useStudio() {
     )
       id = s.doc.nodes[id].parent
     jump(id)
+    if (keep === 'red' || keep === 'black') {
+      s.ai = keep
+      if (!playerAI()) refresh()
+    }
   }
   function replay() {
     if (s.autoReplay) {
@@ -750,14 +1266,22 @@ export function useStudio() {
     s.autoReplay = true
     if (!current.value.children.length) jump(0, true)
     else jump(s.doc.cursor, true)
-    replayTimer = setInterval(() => {
-      if (!current.value.children.length) {
-        stopReplay()
-        refresh()
-        return
-      }
-      jump(current.value.children[0], true)
-    }, 1300)
+    replayTimer = setInterval(
+      () => {
+        if (!current.value.children.length) {
+          stopReplay()
+          refresh()
+          return
+        }
+        jump(current.value.children[0], true)
+      },
+      Math.max(200, +prefs.replayMs || 1300),
+    )
+  }
+  function retimeReplay() {
+    if (!s.autoReplay) return
+    stopReplay()
+    replay()
   }
   function pushArrow(from, to) {
     if (s.editing || s.preview) return
@@ -775,7 +1299,36 @@ export function useStudio() {
     s.modal = ''
     s.tab = 'analysis'
     s.editing = readFen(toFen(pos.value), variant.value)
+    s.undoEdit = []
+    s.redoEdit = []
     s.brush = 'R'
+  }
+  const editIssues = computed(() => conflicts(s.editing))
+  function rememberEdit() {
+    if (!s.editing) return
+    s.undoEdit.push(JSON.parse(JSON.stringify(s.editing)))
+    s.undoEdit = s.undoEdit.slice(-80)
+    s.redoEdit = []
+  }
+  function editorAction(cmd) {
+    if (!s.editing) return
+    if (cmd === 'undo' || cmd === 'redo') {
+      const from = cmd === 'undo' ? s.undoEdit : s.redoEdit
+      const to = cmd === 'undo' ? s.redoEdit : s.undoEdit
+      if (!from.length) return
+      to.push(s.editing)
+      s.editing = from.pop()
+      return
+    }
+    rememberEdit()
+    if (cmd === 'mirror') s.editing = mirror(s.editing)
+    if (cmd === 'kings') {
+      const p = initial(variant.value)
+      p.cells = p.cells.map((c, i) => (i === 4 ? 'k' : i === 84 ? 'K' : '.'))
+      p.pool = {}
+      s.editing = p
+    }
+    if (cmd === 'red' || cmd === 'black') s.editing.turn = cmd
   }
   function editCell(i) {
     const p = s.editing
@@ -784,6 +1337,7 @@ export function useStudio() {
       if (!hidden(homeBack(i))) return notify('暗子必须放在开局时的暗子交点')
       c = homeBack(i)
     }
+    rememberEdit()
     if (c === 'K' || c === 'k') {
       const a = p.cells.indexOf(c)
       if (a >= 0 && a !== i) p.cells[a] = '.'
@@ -792,6 +1346,7 @@ export function useStudio() {
     if (p.variant === 'jieqi') p.pool = estimatePool(p.cells, p.captured)
   }
   function resetEditor(blank = false) {
+    rememberEdit()
     const p = initial(variant.value)
     if (blank) {
       p.cells = Array(90).fill('.')
@@ -814,6 +1369,7 @@ export function useStudio() {
   function poolChange(c, delta, known = false) {
     const edit = s.editing || s.form.pool
     if (!edit || edit.variant !== 'jieqi') return
+    if (s.editing) rememberEdit()
     const count = edit.pool[c] || 0,
       taken = edit.captured[c] || 0
     if (known) {
@@ -822,8 +1378,43 @@ export function useStudio() {
       edit.pool[c] = count - delta
     } else edit.pool[c] = Math.min(5, Math.max(0, count + delta))
   }
+  function darkCorrection() {
+    if (link.ui.mode || s.review || s.training || s.ai !== 'off' || s.editing)
+      return
+    const event = darkEvent(s.doc, s.doc.cursor)
+    if (!event) return
+    s.form = event
+    s.modal = 'correction'
+  }
+  function applyCorrection() {
+    const f = s.form
+    safe(async () => {
+      const next = correctDark(s.doc, f.index, f.reveal, f.capture)
+      // 校正生成独立棋谱，先成功保存原稿，失败时不能覆盖唯一副本。
+      await saveGame(s.doc)
+      newDocument(next, s.flipped, false)
+      s.tab = 'score'
+      notify('已在副本中重算后续着法，原谱保存在棋谱库')
+    })
+  }
+  function bookmark() {
+    if (s.preview || s.training || s.review) return
+    current.value.bookmark = !current.value.bookmark
+    s.doc.date = Date.now()
+    notify(current.value.bookmark ? '已添加书签' : '已移除书签')
+  }
+  function viewEvaluation(index) {
+    if (s.review || s.training || link.ui.mode || s.ai !== 'off') return
+    stopSearch()
+    chooseEvaluation(s.doc, index)
+    persist()
+    notify('已恢复该次评分，棋谱和分支保持不变')
+  }
   function openPool() {
-    if (s.training || s.review) return
+    if (s.training || s.review || s.ai !== 'off')
+      return notify('请先结束人机或练习，再查看完整暗池')
+    if (link.control.armed.value || link.series.state.armed)
+      return notify('校正暗池前请先停止外部操作')
     s.form = { pool: readFen(toFen(pos.value), 'jieqi') }
     s.modal = 'pool'
     if (link.ui.mode) link.pauseForDialog()
@@ -843,6 +1434,7 @@ export function useStudio() {
     closeDialog()
   }
   function showVariation(pv, index = 1) {
+    if (!windows) return study.previewMoves(pv, index)
     if (link.ui.mode || s.editing || s.review || s.training) return
     let p = pos.value,
       seq = []
@@ -883,6 +1475,8 @@ export function useStudio() {
     const id = ++reviewId,
       doc = s.doc,
       ids = line.value.slice()
+    const reviewMs = prefs.reviewMs
+    takeEvaluation(doc, '复盘前', model.value.id, 0)
     s.review = { done: 0, count: ids.length, fail: 0 }
     for (const n of ids) {
       const p = stateOf(doc, n),
@@ -897,8 +1491,10 @@ export function useStudio() {
         }
       } else {
         const a = await engine.search(p, {
+          role: 'review',
           mode: 'time',
-          ms: prefs.reviewMs,
+          ms: reviewMs,
+          finishMs: reviewMs,
           pv: 1,
         })
         if (id !== reviewId || doc !== s.doc) return
@@ -913,6 +1509,13 @@ export function useStudio() {
         ? '复盘完成，有 ' + s.review.fail + ' 个局面没有评分'
         : '复盘完成，共分析 ' + ids.length + ' 个局面',
     )
+    takeEvaluation(
+      doc,
+      model.value.short + ' · ' + reviewMs + ' ms',
+      model.value.id,
+      reviewMs,
+    )
+    s.doc.date = Date.now()
     s.review = null
     engine.clearResult()
     persist()
@@ -981,10 +1584,10 @@ export function useStudio() {
     s.selected = -1
     if (!tr || tr.won) return
     tr.tries++
-    if (m === tr.target) {
+    if (tr.card ? study.attempt(m) : m === tr.target) {
       tr.won = true
       tr.hint = true
-      if (tr.backup) {
+      if (tr.backup && !tr.card) {
         s.solved[variant.value + tr.index] = true
         saveValue('solved', s.solved)
       }
@@ -994,7 +1597,9 @@ export function useStudio() {
     const n = s.training?.old,
       backup = s.training?.backup
     s.training = null
+    if (!windows) s.tab = 'learn'
     if (backup) {
+      if (backup.own) s.own = backup.own
       s.doc = backup.doc
       s.flipped = backup.flipped
       refresh()
@@ -1006,16 +1611,23 @@ export function useStudio() {
   }
   function closeDialog() {
     if (s.modal === 'series') return link.series.close(false)
+    if (s.modal === 'league') lab.pause()
     const was = s.modal
     s.modal = ''
+    if (s.batch) {
+      s.batch.cancel = true
+      s.batch = null
+    }
+    s.imported = null
     s.showTools = false
     if (was === 'crop' || was === 'pool') link.resumeDialog()
     if (was === 'pool' && !link.ui.mode && !s.editing) refresh()
   }
-  function openDialog(name) {
+  function openDialog(name, initialTab = 'settings') {
+    s.initialTab = initialTab
     s.showTools = false
     if (s.training && name !== 'help') return notify('请先返回复盘')
-    if (s.review) stopReview()
+    if (s.review && !['log', 'help'].includes(name)) stopReview()
     if (name === 'fen') s.text = toFen(pos.value)
     if (name === 'new' || name === 'ai')
       s.form = {
@@ -1027,43 +1639,89 @@ export function useStudio() {
         reveal: prefs.reveal,
       }
     if (name === 'library') {
+      s.batch = null
+      s.onlyStar = false
+      s.filterVariant = ''
+      s.onlyPosition = false
       s.query = ''
       libraryRefresh()
     }
     if (name === 'book')
       s.form = {
-        move: e.fen === toFen(pos.value) ? e.best : '',
+        move:
+          e.fen === toFen(pos.value) ? e.best || evalOf.value?.move || '' : '',
         title: '',
         priority: 1,
       }
     if (name === 'save')
       s.form = {
         format: 'ICCS',
+        docId: s.doc.id,
+        public: !windows,
+        meta: {
+          ...metadataOf(s.doc.meta),
+          engine: s.doc.meta?.engine || model.value.short,
+          clock:
+            s.doc.meta?.clock ||
+            (link.ui.mode
+              ? '外部时钟未知'
+              : prefs.clock
+                ? prefs.clock + ' 分 + ' + prefs.inc + ' 秒'
+                : '不限时'),
+        },
         title: s.doc.title,
         red: s.doc.players.red,
         black: s.doc.players.black,
         result: s.doc.result,
       }
-    if (name === 'settings') s.form = { ...prefs }
-    if (name === 'import') s.text = ''
+    if (name === 'settings') s.form = JSON.parse(JSON.stringify(prefs))
+    if (name === 'import') {
+      s.text = ''
+      s.imported = null
+    }
     s.modal = name
   }
   function applySettings() {
+    const reader = prefs.reader !== s.form.reader || prefs.hz !== s.form.hz
+    const nextModel = selectedModel(variant.value, s.form).id
+    const autoChanged = prefs.auto !== s.form.auto
     const restart =
       prefs.threads !== s.form.threads ||
       prefs.hash !== s.form.hash ||
-      selectedModel(variant.value, s.form).id !== model.value.id
-    const reader = prefs.reader !== s.form.reader || prefs.hz !== s.form.hz
+      nextModel !== model.value.id ||
+      JSON.stringify(prefs.tuning) !== JSON.stringify(s.form.tuning)
+    if ((restart || reader) && link.control.expectedMove())
+      return notify('本手正在等待回读，确认后再改引擎或识别参数')
+    if (reader && (link.control.armed.value || link.series.state.armed))
+      return notify('先关闭外部操作，再调整识别方式或采样率')
+    if (!windows) {
+      Object.assign(s.form, timePlan(s.form))
+      s.form.aiMs = bound(s.form.aiMs, 100, 120000, 1000)
+      s.form.reviewMs = bound(s.form.reviewMs, 100, 60000, 450)
+    }
+    if (nextModel !== model.value.id) s.lastEngine = model.value.id
     for (const k of Object.keys(prefs))
       if (s.form[k] !== undefined) prefs[k] = s.form[k]
     closeDialog()
+    if (!windows) saveValue('timing:' + variant.value, timePlan(prefs))
     if (reader) link.syncReader()
-    if (!prefs.auto || restart || reader) link.control.off('设置已变化')
+    if (!prefs.auto) link.control.off('自动分析已关闭')
     if (restart) {
+      link.control.hold('参数已改变，正在重启引擎')
       stopSearch()
       engine.standby(variant.value, true)
+      if (link.ui.mode === 'live' && link.ui.known && link.ui.locked)
+        engine.wake(variant.value)
     }
-    if (!s.editing && !s.training) refresh()
+    // 显示、时间模板和后台偏好只影响下一手，切页与修改字号不会重置计时。
+    if (
+      (windows || restart || reader || autoChanged) &&
+      !s.editing &&
+      !s.training
+    )
+      refresh()
+    else if (e.role === 'move' && e.phase === 'thinking')
+      notify('当前手保持原用时，新的方案从下手生效')
   }
   async function libraryRefresh() {
     try {
@@ -1088,71 +1746,16 @@ export function useStudio() {
       await libraryRefresh()
     })
   }
-  function saveMeta() {
-    const f = s.form
-    s.doc.title = (f.title || '未命名对局').slice(0, 80)
-    s.doc.players = { red: f.red || '红方', black: f.black || '黑方' }
-    s.doc.result = f.result
-    archive(s.doc, true)
-    closeDialog()
-  }
-  function exportGame(type) {
-    return safe(async () => {
-      const text =
-        type === 'pgn'
-          ? pgn(
-              s.doc,
-              variant.value === 'xiangqi' ? s.form.format || 'ICCS' : 'ICCS',
-            )
-          : JSON.stringify(s.doc, null, 2)
-      const name = s.doc.title.replace(/[\/:\\]/g, '') + '.' + type
-      if (await native('save', { name, text })) notify('棋谱已导出')
-    })
-  }
-  function importText(content = s.text) {
-    safe(async () => {
-      const doc =
-        typeof content === 'string'
-          ? readText(content, variant.value)
-          : readDocument(content)
-      leave()
-      newDocument(doc)
-      s.tab = 'score'
-      link.syncReader()
-      notify('已导入 ' + (doc.nodes.length - 1) + ' 个棋谱节点')
-    })
-  }
-  async function loadFile(file) {
-    if (!file) return
-    await safe(async () => {
-      if (file.size > 6e6) throw Error('文件超过 6 MB')
-      if (/\.xqf$/i.test(file.name)) {
-        const bytes = new Uint8Array(await file.arrayBuffer())
-        importText(
-          variant.value === 'jieqi'
-            ? convertXQFToJieqiNotation(bytes)
-            : readXQF(bytes),
-        )
-      } else {
-        const bytes = await file.arrayBuffer()
-        let text
-        try {
-          text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-        } catch {
-          text = new TextDecoder('gb18030').decode(bytes)
-        }
-        importText(text)
-      }
-    })
-  }
-  function legacyAutosave() {
-    const saved = localStorage.getItem('autosave')
-    if (saved) importText(saved)
-    else notify('没有找到经典版自动存档')
-  }
   function copyFen() {
     return safe(async () => {
-      await native('copy', { text: toFen(activePos.value) })
+      await native('copy', {
+        text: toFen(
+          perspectiveOf(
+            activePos.value,
+            s.ai === 'off' ? 'full' : s.ai === 'both' ? 'public' : mySide.value,
+          ),
+        ),
+      })
       notify('已复制 FEN')
     })
   }
@@ -1242,7 +1845,26 @@ export function useStudio() {
     s.doc.date = Date.now()
     persist()
   }
+  const study = useStudyTools({
+    s,
+    pos,
+    variant,
+    current,
+    evalOf,
+    e,
+    notify,
+    safe,
+    getLink: () => link,
+    quiesce,
+    jump,
+    activePos,
+    stopSearch,
+  })
   const link = useLink({
+    trace,
+    beforeFollow,
+    afterFollow,
+    ensureDecision,
     result,
     s,
     prefs,
@@ -1260,12 +1882,49 @@ export function useStudio() {
     runSearch,
   })
   // 评分、自动分析和走棋使用同一阵营。本地翻转不会改变原窗口中的我方。
+  const files = useArchive({
+    s,
+    variant,
+    link,
+    safe,
+    notify,
+    archive,
+    leave,
+    newDocument,
+    closeDialog,
+    libraryRefresh,
+  })
   const perspective = computed(() => ({
     ai: s.ai,
     linkedSide: link.control.side.value,
-    flipped: s.flipped,
+    flipped: windows ? s.flipped : s.own === 'black',
   }))
   const mySide = computed(() => ownSideFor(perspective.value))
+  const lab = useLab({
+    s,
+    prefs,
+    e,
+    engine,
+    variant,
+    pos,
+    link,
+    model,
+    result,
+    notify,
+    safe,
+    quiesce,
+    runSearch,
+  })
+  const sources = useSources({
+    s,
+    prefs,
+    pos,
+    mySide,
+    link,
+    result,
+    notify,
+    trace,
+  })
   const myScore = (score) => scoreFor(score?.cp, mySide.value)
   const scoreText = (score) => labelScore(score?.cp, score?.mate, mySide.value)
   const scoreTone = (score) =>
@@ -1276,12 +1935,89 @@ export function useStudio() {
   const skippedOpponent = computed(
     () =>
       opponentTurn.value &&
-      !prefs.analyzeOpponent &&
+      (windows || link.control.armed.value
+        ? !prefs.analyzeOpponent
+        : prefs.myOnly) &&
       prefs.auto &&
       !e.pv.length &&
       !e.best,
   )
+  watch(
+    () => link.control.armed.value,
+    (on, was) => {
+      if (on || !was || disposed || windows) return
+      engine.clearHand()
+      // 手动关闭、权限失效与急停必须撤销已经排队的执行结果。
+      if (branch || ['move', 'forecast'].includes(e.role)) {
+        stopSearch()
+        if (link.ui.mode === 'live' && prefs.auto && shouldAuto()) runSearch()
+      }
+    },
+  )
+  watch(
+    () => [link.control.receipt.value, link.control.sending.value],
+    ([val, sending]) => {
+      if (
+        !val &&
+        !sending &&
+        s.queuedEngine &&
+        !link.control.posting() &&
+        !link.control.expectedMove()
+      ) {
+        const next = s.queuedEngine
+        s.queuedEngine = ''
+        changeEngine(next)
+      }
+    },
+  )
+  watch(() => [prefs.background, s.lowPowerHold], backgroundChanged)
+  function thermal(state) {
+    if (!['normal', 'fair', 'serious', 'critical'].includes(state)) return
+    s.thermal = state
+    s.lowPowerHold = !!prefs.energy && ['serious', 'critical'].includes(state)
+    if (s.lowPowerHold) link.event('系统过热，已暂停后台思考')
+  }
+  watch(
+    () => prefs.energy,
+    () => thermal(s.thermal),
+  )
+  watch(
+    () => current.value,
+    (node) => {
+      if (
+        windows ||
+        !node?.move ||
+        prefs.announce === 'off' ||
+        s.training ||
+        s.review
+      )
+        return
+      const who = opp(pos.value.turn)
+      if (
+        (prefs.announce === 'mine' && who !== mySide.value) ||
+        (prefs.announce === 'other' && who === mySide.value)
+      )
+        return
+      // 播报用合法着法重新生成的中文，忽略导入棋谱中的任意长注解。
+      const parent = stateOf(s.doc, node.parent)
+      if (!legal(parent, ...parseMove(node.move))) return
+      const label = notation(parent, node.move, node.reveal)
+      native('readMove', {
+        text: team(who) + '，' + label + (check.value ? '，将军' : ''),
+      }).catch(() => {})
+    },
+  )
   function hotkey(e) {
+    if (
+      s.editing &&
+      e.metaKey &&
+      e.key.toLowerCase() === 'z' &&
+      !e.target.closest?.('input,textarea,select,[contenteditable]')
+    ) {
+      e.preventDefault()
+      editorAction(e.shiftKey ? 'redo' : 'undo')
+      return
+    }
     if (
       windows &&
       e.ctrlKey &&
@@ -1317,8 +2053,8 @@ export function useStudio() {
     }
     if (e.key === 'Escape') {
       if (s.pending) s.pending = null
-      else if (s.preview) hidePreview()
       else if (s.modal) closeDialog()
+      else if (s.preview) hidePreview()
       else if (s.editing) finishEdit(false)
       else if (s.training) leavePractice()
       else {
@@ -1327,7 +2063,7 @@ export function useStudio() {
       }
       return
     }
-    if (s.compact) return
+    if (s.compact || (!windows && !prefs.keyboard)) return
     if (
       e.target.closest?.('input,textarea,select,[contenteditable]') ||
       s.modal ||
@@ -1339,8 +2075,8 @@ export function useStudio() {
     )
       return
     const keys = {
-      ArrowLeft: () => step(-1),
-      ArrowRight: () => step(1),
+      ArrowLeft: () => (s.preview ? study.previewStep(-1) : step(-1)),
+      ArrowRight: () => (s.preview ? study.previewStep(1) : step(1)),
       Home: () => step(-Infinity),
       End: () => step(Infinity),
       ' ': toggleSearch,
@@ -1368,6 +2104,7 @@ export function useStudio() {
       s.autoReplay
     )
       return
+    if (link.control.posting()) return notify('已在投递本手，请稍后切换布局')
     link.control.hold('布局切换中，正在核对原窗口')
     await safe(async () => {
       await native('compact', { value: !s.compact })
@@ -1384,7 +2121,62 @@ export function useStudio() {
     toggleSearch,
     () => openDialog('settings'),
     compact,
+    () => openDialog('library'),
+    () => openDialog('book'),
+    study.exportDiagram,
+    () => {
+      if (!link.ui.mode) openDialog('ai')
+    },
+    undo,
+    copyFen,
+    () => openDialog('fen'),
+    switchTurn,
+    replay,
+    forceNow,
+    () => openDialog('settings', 'time'),
+    analysePiece,
+    excludeTop,
+    review,
+    study.saveExercise,
+    () => openDialog('log'),
+    ...['analysis', 'follow', 'review', 'learn'].map(
+      (name) => () => window.onDeskLayout?.(name),
+    ),
+    () => window.onDeskLayout?.('reset'),
+    () => openDialog('settings', 'display'),
+    () => openDialog('help'),
+    () => openDialog('classic'),
+    link.pause,
+    () => link.ui.mode && link.crop(),
+    () => window.onDeskLayout?.('follow'),
+    () => openDialog('book', 'cloud'),
+    lab.open,
+    lab.compare,
   ]
+  function switchTurn() {
+    if (
+      link.ui.mode ||
+      s.editing ||
+      s.pending ||
+      s.review ||
+      s.training ||
+      s.preview ||
+      s.ai !== 'off' ||
+      s.autoReplay ||
+      s.playClock.active
+    )
+      return
+    const p = { ...pos.value, turn: opp(pos.value.turn) }
+    const err = validate(p)
+    if (err) return notify(err, true)
+    append(s.doc, {
+      fen: toFen(p),
+      label: '校正为' + team(p.turn) + '行棋',
+      source: 'edit',
+    })
+    localReady = true
+    refresh()
+  }
   function legacy() {
     if (windows) return
     persist()
@@ -1398,9 +2190,31 @@ export function useStudio() {
   }
   onMounted(() => {
     window.onStudioEngine = engine.receive
+    if (!windows) {
+      window.onThermal = thermal
+      native('thermal')
+        .then(thermal)
+        .catch(() => {})
+    }
     window.onStudyAction = (index) => {
-      if (!s.modal && !s.pending && (!s.compact || [4, 5, 7].includes(index)))
-        menu[index]?.()
+      if (
+        s.modal ||
+        s.pending ||
+        (s.compact && ![4, 5, 7, 17, 32].includes(index))
+      )
+        return
+      if (
+        !windows &&
+        typeof document !== 'undefined' &&
+        document.activeElement?.closest?.(
+          'input,textarea,select,[contenteditable]',
+        ) &&
+        ![2, 6, 23, 30].includes(index)
+      )
+        return
+      if ((s.training || s.editing) && ![4, 10, 13, 30].includes(index)) return
+      if (s.review && ![4, 10, 13, 21, 23, 30].includes(index)) return
+      menu[index]?.()
     }
     window.addEventListener('keydown', hotkey)
     window.addEventListener('pagehide', flush)
@@ -1421,12 +2235,36 @@ export function useStudio() {
     flush()
     window.removeEventListener('keydown', hotkey)
     window.removeEventListener('pagehide', flush)
+    delete window.onThermal
     delete window.onStudioEngine
     delete window.onStudyAction
   })
   return {
     s,
     prefs,
+    ...study,
+    inspectSquare,
+    meterScore,
+    lab,
+    sources,
+    commitBanks,
+    undoBank,
+    editIssues,
+    editorAction,
+    bookmark,
+    viewEvaluation,
+    darkCorrection,
+    applyCorrection,
+    switchTurn,
+    trace,
+    journal,
+    exportJournal,
+    handPlan,
+    forceNow,
+    emergency,
+    excludeTop,
+    retryArchive,
+    retimeReplay,
     pos,
     activePos,
     current,
@@ -1480,11 +2318,7 @@ export function useStudio() {
     keepVariation,
     openDialog,
     closeDialog,
-    saveMeta,
-    exportGame,
-    importText,
-    loadFile,
-    legacyAutosave,
+    ...files,
     archive,
     loadGame,
     libraryAction,

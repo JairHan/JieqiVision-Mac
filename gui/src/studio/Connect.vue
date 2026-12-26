@@ -1,4 +1,5 @@
 <script setup>
+import RunControls from './RunControls.vue'
 import { windows } from '../native'
 import ControlStatus from './ControlStatus.vue'
 import AutoControls from './AutoControls.vue'
@@ -75,7 +76,9 @@ function toggleAuto() {
       <section class="summary source-card">
         <div class="row">
           <span class="dot" :class="{ idle: u.phase !== 'locked' }"></span
-          ><b class="ellipsis">{{ u.label }}</b>
+          ><b class="ellipsis"
+            >{{ u.label }}{{ u.windowId ? ' · 窗口 ' + u.windowId : '' }}</b
+          >
           <span class="spacer"></span>
           <button class="textlink" @click="link.action('pick')">
             {{ u.mode === 'live' ? '换窗口' : '选择窗口' }}
@@ -96,6 +99,13 @@ function toggleAuto() {
           >
         </div>
       </section>
+      <div class="note" v-if="u.weakCells.length">
+        <b>交点核对</b>
+        <p v-for="v in u.weakCells" :key="v.cell + v.kind">
+          {{ v.cell }} · {{ v.kind }} {{ v.first
+          }}{{ v.other ? ' / ' + v.other : '' }}
+        </p>
+      </div>
       <div class="row" v-if="u.pending">
         <button class="standard pale grow" @click="link.accept">
           确认按当前画面接入新棋谱
@@ -120,6 +130,7 @@ function toggleAuto() {
         <label class="switch"
           ><input
             type="checkbox"
+            :disabled="!windows && c.armed.value"
             v-model="prefs.auto"
             @change="toggleAuto"
           /><span></span>自动分析</label
@@ -148,7 +159,7 @@ function toggleAuto() {
         ><b>{{
           score?.move
             ? notation(pos, score.move)
-            : e.best
+            : e.best && e.fen === current.fen
               ? notation(pos, e.best)
               : '—'
         }}</b>
@@ -182,7 +193,13 @@ function toggleAuto() {
               "
               @change="changePlay"
             /><span></span
-            >{{ c.arming.value ? '正在开启…' : '自动走棋' }}</label
+            >{{
+              c.once.value
+                ? '仅本手'
+                : c.arming.value
+                  ? '正在开启…'
+                  : '自动走棋'
+            }}</label
           >
         </div>
         <p
@@ -198,8 +215,16 @@ function toggleAuto() {
         >
           {{ c.hint.value }}
         </p>
+        <button
+          v-if="!windows && (c.armed.value || link.series.state.armed)"
+          class="textlink"
+          @click="link.returnToSource"
+        >
+          将原窗口置前<i class="mdi mdi-open-in-new"></i>
+        </button>
         <MovePreview v-if="!windows" />
       </section>
+      <RunControls v-if="!windows && u.mode === 'live'" />
       <AutoControls v-if="!windows && u.mode === 'live'" />
       <div class="actions">
         <button class="standard" @click="link.crop">框选棋盘</button>
@@ -207,6 +232,7 @@ function toggleAuto() {
         <button class="standard" @click="link.clearAnchor">重新接入</button>
       </div>
     </template>
+    <RunControls v-if="!windows && !u.mode" />
     <section v-if="!u.mode" class="group">
       <ControlStatus v-if="!windows" />
       <p v-if="windows" class="smalltext muted">
@@ -266,6 +292,10 @@ function toggleAuto() {
           <i aria-hidden="true" class="mdi mdi-trash-can-outline"></i>
         </button>
       </div>
+      <label class="switch" v-if="u.mode && !windows"
+        ><input type="checkbox" v-model="u.bindClock" /><span></span
+        >保存时绑定当前步时</label
+      >
       <form
         v-if="u.mode"
         class="row"
@@ -290,7 +320,7 @@ function toggleAuto() {
             ? '支持不同颜色、材质及朝向。纯文字或复杂浮层可能影响识别。'
             : '暗子请使用揭棋模式。非木纹皮肤可切换通用检测。'
         }}
-        方案只保存相对范围与参数。
+        方案只保存相对范围和参数，重新打开不会恢复自动操作授权。
       </p>
     </section>
     <Material v-if="u.locked && variant === 'jieqi'" />

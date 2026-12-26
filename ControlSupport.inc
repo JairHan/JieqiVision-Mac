@@ -2,10 +2,16 @@
 -(BOOL)reservePanic {
     if(panicKey)return YES;
     EventHotKeyID hid={panicID,1};
-    return panicHandler && RegisterEventHotKey(kVK_ANSI_Period,controlKey|optionKey,hid,GetApplicationEventTarget(),0,&panicKey)==noErr;
+    BOOL ok=panicHandler && RegisterEventHotKey(kVK_ANSI_Period,controlKey|optionKey,hid,GetApplicationEventTarget(),0,&panicKey)==noErr;
+    // 用户启用自动操作期间维持回读和急停响应，不禁止系统按用户设置休眠。
+    if(ok&&!playingActivity)playingActivity=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"核对本手回执及续盘状态"];
+    return ok;
 }
 -(void)releasePanic {
-    if(!armedKey&&!continueKey&&panicKey){ UnregisterEventHotKey(panicKey);panicKey=NULL; }
+    if(!armedKey&&!continueKey&&panicKey){ UnregisterEventHotKey(panicKey);panicKey=NULL;
+        if(playingActivity)[NSProcessInfo.processInfo endActivity:playingActivity];
+        playingActivity=nil;
+    }
 }
 -(void)focusSource {
     NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:mirrorPID];

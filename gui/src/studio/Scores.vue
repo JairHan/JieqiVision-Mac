@@ -1,5 +1,8 @@
 <script setup>
 import { computed, ref, inject, watch, nextTick, onMounted } from 'vue'
+import CloudBook from './CloudBook.vue'
+import { windows } from '../native'
+import { darkEvent, labelEvent } from './records.js'
 import { notation, team } from './position.js'
 import { grade, stateOf } from './notation.js'
 import { lessons } from './lessons.js'
@@ -21,12 +24,21 @@ const {
   openDialog,
   move,
   jump,
+  visit,
+  bookmark,
+  viewEvaluation,
+  darkCorrection,
+  mySide: viewer,
   changeBranch,
   practice,
   leavePractice,
   review,
 } = inject('studio')
-const view = ref('line')
+const view = ref('line'),
+  stars = ref(false)
+const showEvent = computed(
+  () => s.ai === 'off' && darkEvent(s.doc, s.doc.cursor),
+)
 const notes = ref(null)
 const rows = computed(() =>
   line.value.slice(1).map((id, i) => {
@@ -70,15 +82,22 @@ const graphPath = computed(() =>
   graph.value
     .map(
       (a, i, arr) =>
-        (i && arr[i - 1].i === a.i - 1 ? 'L' : 'M') + a.x + ' ' + a.y,
+        (i &&
+        arr[i - 1].i === a.i - 1 &&
+        arr[i - 1].score.model === a.score.model
+          ? 'L'
+          : 'M') +
+        a.x +
+        ' ' +
+        a.y,
     )
     .join(' '),
 )
 function selectGraph(e) {
-  if (readonly.value) return
+  if (s.review || s.training) return
   const box = e.currentTarget.getBoundingClientRect()
   const ratio = (((e.clientX - box.left) * 320) / box.width - 10) / 300
-  jump(
+  visit(
     line.value[
       Math.max(
         0,
@@ -123,15 +142,33 @@ onMounted(scroll)
           </button>
           <button class="small" @click="openDialog('save')">保存</button>
         </div>
+        <div class="row spread">
+          <button class="quiet" @click="bookmark" :disabled="!!s.preview">
+            <i
+              class="mdi"
+              :class="
+                current.bookmark ? 'mdi-bookmark' : 'mdi-bookmark-outline'
+              "
+            ></i
+            >{{ current.bookmark ? '已标记' : '标记本手' }}
+          </button>
+          <label class="switch"
+            ><input type="checkbox" v-model="stars" /><span></span
+            >只看书签</label
+          >
+        </div>
+        <p v-if="link.ui.mode" class="muted smalltext">
+          点击历史着法可在副本回看，实盘会继续跟随。
+        </p>
         <div class="sheet" ref="notes">
           <div class="map-head">
             <span>步</span><span>着法</span><span>评分</span><span>标记</span>
           </div>
           <button
             class="start-row"
-            :disabled="readonly"
+            :disabled="!!s.review || !!s.training"
             :class="{ 'current-node': !s.doc.cursor }"
-            @click="jump(0)"
+            @click="visit(0)"
           >
             初始局面<span class="spacer"></span
             >{{
@@ -141,19 +178,19 @@ onMounted(scroll)
             }}
           </button>
           <button
-            v-for="r in rows"
+            v-for="r in stars ? rows.filter((item) => item.bookmark) : rows"
             :key="r.id"
-            :disabled="readonly"
+            :disabled="!!s.review || !!s.training"
             class="move-row"
             :class="{ 'current-node': s.doc.cursor === r.id }"
-            @click="jump(r.id)"
+            @click="visit(r.id)"
           >
             <span class="mono muted">{{ r.num }}</span>
             <span
               class="ellipsis"
               :class="r.red ? 'red' : 'black'"
               :title="r.label"
-              >{{ r.label }}
+              ><i v-if="r.bookmark" class="mdi mdi-bookmark"></i>{{ r.label }}
               <i v-if="r.children.length > 1" class="mdi mdi-source-branch"></i
               ><i v-if="r.comment" class="mdi mdi-comment-outline"></i
             ></span>
@@ -170,6 +207,12 @@ onMounted(scroll)
           <div v-if="!rows.length" class="empty-mini">
             走第一步开始记录。回到任意一步改走，原来的变化会保留。
           </div>
+        </div>
+        <div v-if="showEvent" class="row spread">
+          <span class="smalltext">{{ labelEvent(s.doc, s.doc.cursor) }}</span>
+          <button v-if="!readonly" class="small" @click="darkCorrection">
+            校正揭示
+          </button>
         </div>
         <div class="row spread" v-if="!readonly && s.doc.cursor > 0">
           <button class="quiet" @click="jump(current.parent)">
@@ -240,6 +283,7 @@ onMounted(scroll)
           <h3>当前局面的开局着法</h3>
           <button class="textlink" @click="openDialog('book')">管理</button>
         </div>
+        <CloudBook v-if="!windows" compact />
         <div v-for="b in book" :key="b.move" class="alternate row">
           <div class="grow">
             <b>{{ b.label }}</b>
@@ -405,6 +449,27 @@ onMounted(scroll)
           </option>
         </select>
       </div>
+      <div
+        v-if="s.doc.evaluations?.length && !link.ui.mode && !s.review"
+        class="field"
+      >
+        <span>历史评分</span>
+        <select
+          title="恢复一份棋局评分"
+          value=""
+          @change="
+            ($event) => {
+              viewEvaluation(+$event.target.value)
+              $event.target.value = ''
+            }
+          "
+        >
+          <option disabled value="">切换记录</option>
+          <option v-for="(ev, i) in s.doc.evaluations" :value="i" :key="i">
+            {{ ev.title }} · {{ new Date(ev.date).toLocaleTimeString() }}
+          </option>
+        </select>
+      </div>
       <p v-if="link.ui.mode || !rows.length" class="muted smalltext">
         {{
           link.ui.mode
@@ -431,7 +496,7 @@ onMounted(scroll)
         <p class="muted smalltext">
           按着法前后的引擎分数变化粗估。{{
             variant === 'jieqi'
-              ? '揭棋分数也受翻子运气影响。'
+              ? '涉及翻子和暗吃的步骤不计入失分。'
               : '回合用时会影响评价。'
           }}
         </p>

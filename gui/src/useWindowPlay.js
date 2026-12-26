@@ -5,6 +5,9 @@ import { decode, sideName } from './vision.js'
 export function useWindowPlay({
   native,
   record = () => {},
+  trace = () => {},
+  identity = null,
+  revalidate = null,
   game,
   engine,
   mode,
@@ -31,6 +34,12 @@ export function useWindowPlay({
     ),
     // armed 是这次窗口共享的开关，held 只冻结当前棋局的执行，二者不能相互替代。
     armed = ref(false),
+    once = ref(false),
+    status = ref('idle'),
+    receipt = ref(''),
+    sending = ref(false),
+    receiptMs = ref(0),
+    retries = ref(0),
     held = ref(false),
     arming = ref(false),
     message = ref(''),
@@ -48,7 +57,30 @@ export function useWindowPlay({
     newGame = false,
     focusOnResume = false,
     binding = false,
-    busy = false
+    busy = false,
+    submittedAt = 0,
+    waitTimer = 0
+  function stage(value, extra = {}) {
+    status.value = value
+    trace(value, { ...extra })
+  }
+  // 一旦可能已发出第一点，短时间关开开关也不能抹掉这手。仅在真正换盘、换手或确认从未投递时释放。
+  let submitted = null
+  function samePly() {
+    return (
+      identity &&
+      submitted?.id === identity() &&
+      submitted?.fen === game.generateFen()
+    )
+  }
+  function restoreReceipt() {
+    if (!samePly()) return false
+    expected = submitted.move
+    submittedAt = submitted.at
+    message.value = '同一手已投递，继续等候回读'
+    awaitReceipt(generation, expected)
+    return true
+  }
   const boardReady = computed(
     () =>
       mode.value === 'live' &&
@@ -74,7 +106,7 @@ export function useWindowPlay({
       return route() === 'adb'
         ? '先在下方选择安卓设备，再开启触控'
         : '自动操作原窗口下方一方，请确保游戏窗口可见'
-    if (expected) return '已发送着法，等待投屏确认'
+    if (receipt.value) return '已发送着法，等待投屏确认'
     return turn.value === side.value ? '正在等待引擎推荐着法' : '等待对方走棋'
   })
   function clearRetry() {
@@ -83,6 +115,7 @@ export function useWindowPlay({
   }
   function clearReceipt() {
     clearTimeout(confirmTimer)
+    receipt.value = ''
     waitingForReceipt.value = false
     expected = ''
   }
@@ -91,6 +124,8 @@ export function useWindowPlay({
     if (!resilient) return off(reason)
     if (!armed.value || held.value || expected || retryTimer) return
     const at = generation
+    retries.value++
+    stage('等候复核', { retry: retryLevel + 1 })
     message.value = reason + '，正在自动复核'
     const delay = [280, 480, 780, 1200][Math.min(retryLevel++, 3)]
     if (retryLevel === 1) record(message.value)
@@ -101,12 +136,15 @@ export function useWindowPlay({
     }, delay)
   }
   function awaitReceipt(session, move) {
-    const since = performance.now()
+    receipt.value = move
+    const since = submittedAt || performance.now()
+    stage('等待回读')
     const poll = () => {
       if (session !== generation || expected !== move) return
       if (!waitingForReceipt.value && performance.now() - since >= 4200) {
         // 超时仅放宽跟随器的首着约束。只有另一条经验证的合法路径或新局能释放发送锁。
         waitingForReceipt.value = true
+        stage('回读延迟')
         message.value = '投屏回读较慢 · 正在同步 ' + move + '，不会重复点击'
         record(message.value)
       }
@@ -118,6 +156,9 @@ export function useWindowPlay({
   }
   function off(reason = '') {
     const was = armed.value || arming.value
+    clearTimeout(waitTimer)
+    if (was) stage('关闭')
+    once.value = false
     ++generation
     clearTimeout(resumeTimer)
     resumeTimer = 0
@@ -132,6 +173,7 @@ export function useWindowPlay({
     if (was) {
       native('disarm').catch(() => {})
       if (reason) record(reason)
+      engine.invalidate?.()
     }
     message.value = reason
     needsPermission.value = /辅助功能|授权|权限|模拟点击/.test(reason)
@@ -153,7 +195,7 @@ export function useWindowPlay({
       if (
         !allowed.value ||
         !sameFrame() ||
-        !auto.value ||
+        (!auto.value && !once.value) ||
         !side.value ||
         checkingButton()
       )
@@ -199,7 +241,8 @@ export function useWindowPlay({
             (bottom === 'red' ? '执红' : '执黑'),
         )
         // 不使用结算前的箭头或缓存着法。只有本局新搜索完成且新帧一致才会点击。
-        analyse()
+        stage('已恢复')
+        analyse('resume')
       } catch (e) {
         if (at === generation) off(e.message || String(e))
       }
@@ -207,6 +250,7 @@ export function useWindowPlay({
   }
   function hold(reason, untilNext = false, force = false) {
     if (!armed.value) return
+    if (once.value) return off('单步确认已失效，请核对后重试')
     if (!force && held.value && (waitNext || !untilNext)) return
     // 已发送但未回读时不重发。只在明确的结算/新局边界注销未完成的旧手。
     if (expected && !force && !untilNext) return
@@ -217,6 +261,7 @@ export function useWindowPlay({
     binding = busy = false
     waitNext = untilNext
     held.value = true
+    stage(untilNext ? '等待新局' : '校对中')
     const at = ++generation
     message.value = reason
     record(reason)
@@ -226,6 +271,7 @@ export function useWindowPlay({
     if (!untilNext) retryResume()
   }
   function beginRound(estimated = false) {
+    submitted = null
     if (!armed.value) return
     newGame = true
     focusOnResume = false
@@ -242,7 +288,9 @@ export function useWindowPlay({
     focusOnResume = true
     hold('正在核对行棋方', false, true)
   }
-  async function toggle() {
+  async function toggle(single = null) {
+    // 只有已显示给用户确认的正式着法能进入单步模式。模板监听器传入的 DOM 事件不算提交请求。
+    if (!single?.task) single = null
     if (armed.value || arming.value) {
       off('自动走棋已关闭')
       return
@@ -255,7 +303,10 @@ export function useWindowPlay({
       message.value = '等待棋盘稳定后再开启'
       return
     }
+    if (single && samePly()) return off('这一手已投递，请等待画面回读')
     const attempt = ++generation
+    once.value = !!single
+    stage('授权中')
     arming.value = true
     message.value = '正在确认窗口和点击权限…'
     needsPermission.value = false
@@ -275,11 +326,36 @@ export function useWindowPlay({
         return
       }
       key = result
+      if (single) {
+        if (
+          !allowed.value ||
+          !sameFrame() ||
+          turn.value !== side.value ||
+          single.fen !== game.generateFen()
+        )
+          return off('棋盘已变，单步取消')
+        const ack = await native('claimSearch', { key, ...single })
+        if (generation !== attempt) return
+        if (
+          !ack?.ready ||
+          !allowed.value ||
+          !sameFrame() ||
+          !engine.claim?.(single)
+        )
+          return off('本手已过期，请重新分析')
+        arming.value = false
+        armed.value = true
+        message.value = '仅执行本手'
+        stage('已确认')
+        tryMove(single.move)
+        return
+      }
       auto.value = true
       message.value = ''
       arming.value = false
       armed.value = true
       record('自动走棋已开启 · ' + (side.value === 'red' ? '执红' : '执黑'))
+      if (restoreReceipt()) return
       if (!allowed.value || !sameFrame()) {
         hold(
           engine.isEngineLoaded.value
@@ -289,7 +365,8 @@ export function useWindowPlay({
         return
       }
       // 开启时重新搜索，避免使用开启之前的最佳着法。
-      analyse()
+      stage('已开启')
+      analyse('armed')
     } catch (e) {
       if (attempt === generation) off(e.message || String(e))
     }
@@ -318,7 +395,11 @@ export function useWindowPlay({
         else off('投屏着法与预期不符，请核对棋盘')
         return
       }
+      submitted = null
       record('已回读落子 · ' + expected)
+      receiptMs.value = Math.max(0, Math.round(performance.now() - submittedAt))
+      stage('已回读', { ms: receiptMs.value, steps: moves.length })
+      if (once.value) return off('单步已回读')
       clearReceipt()
       message.value = ''
     } else if (turn.value === side.value || moves.length > 1) {
@@ -341,12 +422,29 @@ export function useWindowPlay({
       return
     const original = state.value,
       session = generation,
-      fen = game.generateFen()
+      fen = game.generateFen(),
+      ticket = engine.ticket?.value
+    if (engine.ticket && !ticket) return
+    if (ticket?.earliest > performance.now()) {
+      clearTimeout(waitTimer)
+      waitTimer = setTimeout(
+        () => {
+          if (session === generation) tryMove(move)
+        },
+        Math.ceil(ticket.earliest - performance.now()),
+      )
+      return
+    }
     const valid = () =>
       session === generation &&
       armed.value &&
       !held.value &&
-      auto.value &&
+      (auto.value || once.value) &&
+      (!ticket ||
+        (engine.ticket?.value?.task === ticket.task &&
+          ticket.move === move &&
+          ticket.fen === fen &&
+          performance.now() >= ticket.earliest)) &&
       allowed.value &&
       sameFrame() &&
       state.value?.board === original?.board &&
@@ -382,6 +480,8 @@ export function useWindowPlay({
     }
     busy = true
     try {
+      const recheckAt = performance.now()
+      stage('复核中', { task: ticket?.task })
       message.value = '正在复核投屏中的棋盘…'
       // 短暂字形分歧允许再取得一帧。两次复核都在首次点击前，实际落子从不重发。
       let proof, fresh
@@ -396,7 +496,7 @@ export function useWindowPlay({
           return
         }
         // 只在选子前重取画面。窗口授权中止会返回错误，短时失焦则等待原窗口再次可见。
-        proof = await native('recheck', { key, move, fen })
+        proof = await native('recheck', { key, move, fen, task: ticket?.task })
         if (session !== generation) return
         if (proof?.sent) {
           expected = move
@@ -406,6 +506,7 @@ export function useWindowPlay({
         }
         if (proof?.retry) {
           if (proof.rebind && resilient) {
+            engine.invalidate?.()
             hold('引擎着法已过期，正在重新分析')
             return
           }
@@ -437,12 +538,26 @@ export function useWindowPlay({
           break
         fresh = null
       }
+      if (fresh && revalidate && !revalidate(proof.frame, fresh)) {
+        retryProof('已吃区变化，正在重新核对暗子池')
+        return
+      }
       if (!fresh || !valid()) {
         retryProof('正在等待清晰棋盘')
         return
       }
       expected = move
+      if (restoreReceipt()) return
+      submittedAt = performance.now()
+      const attempt = { id: identity?.(), move, fen, at: submittedAt }
+      if (identity) submitted = attempt
+      receipt.value = move
       posting = session
+      sending.value = true
+      stage('提交中', {
+        ms: Math.round(submittedAt - recheckAt),
+        task: ticket?.task,
+      })
       record('已核对起点和终点 · ' + move)
       message.value = '正在投屏中走棋 · ' + move
       const delivery = await native('play', {
@@ -450,10 +565,12 @@ export function useWindowPlay({
         move,
         fen,
         ticket: proof.ticket,
+        task: ticket?.task,
         flipped: fresh.flipped,
         grid: fresh.fitted,
         gap: gap(),
       })
+      if (delivery?.defer && submitted === attempt) submitted = null
       if (session !== generation || expected !== move) return
       if (delivery?.defer) {
         clearReceipt()
@@ -461,13 +578,19 @@ export function useWindowPlay({
         return
       }
       clearRetry()
+      stage(delivery?.partial ? '选子待核对' : '已投递', {
+        ms: Math.round(performance.now() - submittedAt),
+      })
       message.value = delivery?.partial || '等待投屏确认 · ' + move
       if (delivery?.partial) record(message.value)
       awaitReceipt(session, move)
     } catch (e) {
       if (session === generation) off(e.message || String(e))
     } finally {
-      if (posting === session) posting = false
+      if (posting === session) {
+        posting = false
+        sending.value = false
+      }
       if (session === generation) {
         busy = false
         // 极快的对手可能在投递确认返回前已走完，且引擎也给出了下一着。
@@ -491,6 +614,11 @@ export function useWindowPlay({
     else if (resilient) tryMove(engine.bestMove.value)
   })
   watch(() => engine.bestMove.value, tryMove)
+  if (engine.ticket)
+    watch(
+      () => engine.ticket.value?.task,
+      () => tryMove(engine.bestMove.value),
+    )
   if (stable)
     watch(stable, (ok) => {
       if (ok) tryMove(engine.bestMove.value)
@@ -520,6 +648,12 @@ export function useWindowPlay({
   return {
     side,
     armed,
+    once,
+    status,
+    receipt,
+    receiptMs,
+    retries,
+    sending,
     held,
     hold,
     beginRound,
@@ -539,6 +673,7 @@ export function useWindowPlay({
     recover() {
       if (
         !armed.value ||
+        once.value ||
         expected ||
         posting ||
         busy ||
@@ -558,7 +693,7 @@ export function useWindowPlay({
         engine.analysisBaseFen.value === game.generateFen()
       )
         tryMove(engine.bestMove.value)
-      else analyse()
+      else analyse('recover')
     },
   }
 }

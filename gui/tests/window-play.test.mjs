@@ -114,6 +114,7 @@ function fixture(t, override = {}) {
         warn: computed(() => !trusted.value),
         stable: trusted,
         record: (e) => log.push(e),
+        identity: override.identity,
         sameFrame: () => state.value.board === pack(pos.cells),
         analyse() {
           best.value = ''
@@ -488,4 +489,21 @@ test('已确认棋盘时可以在引擎加载期间开启，握手成功前不�
   assert.deepEqual(s.sent, [])
   await s.suggest('h7h9')
   assert.deepEqual(s.sent, ['h7h9'])
+})
+
+test('T41 等回读时快速关开自动走棋，保留本手的发送锁', async (t) => {
+  let index = 0
+  const s = fixture(t, { identity: () => index })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  assert.deepEqual(s.sent, ['h7h9'])
+  await s.play.toggle()
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  assert.equal(s.play.expectedMove(), 'h7h9')
+  assert.deepEqual(s.sent, ['h7h9'])
+  await s.follow('h7h9', 'd7e9')
+  index = 2
+  await s.suggest('h9e9')
+  assert.deepEqual(s.sent, ['h7h9', 'h9e9'])
 })

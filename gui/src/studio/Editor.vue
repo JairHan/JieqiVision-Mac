@@ -1,8 +1,16 @@
 <script setup>
 import { inject, computed } from 'vue'
-import { names, team, validate } from './position.js'
+import { names, team, coord, validate } from './position.js'
 import Pool from './Pool.vue'
-const { s, variant, finishEdit, resetEditor, copyFen } = inject('studio')
+const {
+  s,
+  variant,
+  finishEdit,
+  resetEditor,
+  editorAction,
+  editIssues,
+  copyFen,
+} = inject('studio')
 const issue = computed(() => validate(s.editing))
 </script>
 <template>
@@ -23,7 +31,7 @@ const issue = computed(() => validate(s.editing))
             v-for="c of ['red', 'black']"
             :key="c"
             :class="{ on: s.editing.turn === c }"
-            @click="s.editing.turn = c"
+            @click="editorAction(c)"
           >
             {{ team(c) }}
           </button>
@@ -58,8 +66,27 @@ const issue = computed(() => validate(s.editing))
         <button class="small" @click="resetEditor(true)">清空</button>
         <button class="small" @click="resetEditor()">初始</button>
       </div>
+      <div class="actions">
+        <button
+          class="small"
+          @click="editorAction('undo')"
+          :disabled="!s.undoEdit.length"
+        >
+          撤销
+        </button>
+        <button
+          class="small"
+          @click="editorAction('redo')"
+          :disabled="!s.redoEdit.length"
+        >
+          重做
+        </button>
+        <button class="small" @click="editorAction('mirror')">镜像</button>
+        <button class="small" @click="editorAction('kings')">仅留将帅</button>
+      </div>
       <div class="note" :class="{ error: issue }">
         {{ issue || '当前局面通过基础棋规检查' }}
+        <b v-if="editIssues.length">{{ editIssues.map(coord).join(' · ') }}</b>
       </div>
       <button class="textlink" @click="copyFen">复制当前 FEN</button>
       <Pool v-if="variant === 'jieqi'" :p="s.editing" />
