@@ -8,7 +8,7 @@ Windows x64 版由 [JairHan/JieqiVision-Mac](https://github.com/JairHan/JieqiVis
 
 ![棋眸 Windows 揭棋分析界面，棋盘箭头标出推荐走法，右侧显示三路候选、搜索深度、评分和暗子池](docs/windows-studio.png)
 
-[快速上手](#快速上手) · [揭棋识别](#揭棋识别) · [引擎设置](#引擎设置) · [棋谱与复盘](#棋谱与复盘) · [Windows 构建](#windows-构建) · [macOS 指南](#macos-指南) · [项目与许可](#上游项目与许可)
+[快速上手](#快速上手) · [揭棋识别](#揭棋识别) · [引擎设置](#引擎设置) · [棋谱与复盘](#棋谱与复盘) · [Windows 构建](#windows-构建) · [macOS 指南](#macos-指南) · [参与贡献](CONTRIBUTING.md) · [赞助与支持](SPONSORS.md) · [许可说明](LICENSE.md) · [项目与许可](#上游项目与许可)
 
 ## 快速上手
 
