@@ -9,6 +9,7 @@ import EngineChoice from './EngineChoice.vue'
 import { version } from '../../package.json'
 import { selectedModel } from './models.js'
 import NumberField from './NumberField.vue'
+import { maxBatch } from './precompute.js'
 import {
   logicalThreads,
   MAX_DEPTH,
@@ -65,6 +66,9 @@ const {
   confirmBatch,
   confirmCaptureReview,
   confirmPool,
+  startGeneration,
+  stopGeneration,
+  generationBlock,
   refresh,
 } = inject('studio')
 const u = link.ui
@@ -72,6 +76,27 @@ const maxThreads = logicalThreads()
 const maxHash = hashLimit()
 const maxSecondary = hashLimit(true)
 const optionModel = computed(() => selectedModel(variant.value, s.form))
+const batchModel = computed(() => selectedModel(variant.value, prefs))
+const batchResources = computed(() =>
+  engineResources(
+    prefs,
+    batchModel.value.id,
+    e.model === batchModel.value.id ? e.options : [],
+  ),
+)
+const validCount = computed(
+  () =>
+    Number.isInteger(prefs.generateCount) &&
+    prefs.generateCount >= 1 &&
+    prefs.generateCount <= maxBatch,
+)
+const estimate = computed(() => {
+  if (!validCount.value || prefs.mode !== 'time') return ''
+  const seconds = Math.ceil((prefs.ms * prefs.generateCount) / 1000)
+  if (seconds < 60) return seconds + ' 秒'
+  if (seconds < 3600) return Math.ceil(seconds / 60) + ' 分钟'
+  return (seconds / 3600).toFixed(1) + ' 小时'
+})
 const projected = computed(() =>
   engineResources(
     s.form,
@@ -92,6 +117,7 @@ const file = ref(),
   confirmDelete = ref(''),
   tab = ref('settings')
 const namesMap = {
+  generate: '预生成局面库',
   exercise: '存为练习',
   correction: '校正揭示记录',
   settings: '参数与外观',
@@ -241,7 +267,7 @@ const commands = [
   <div
     v-if="(s.modal && s.modal !== 'series') || s.pending"
     class="scrim"
-    @click.self="close"
+    @click.self="!s.generation?.running && close()"
   >
     <article
       class="dialog"
@@ -296,6 +322,82 @@ const commands = [
             >
               落子
             </button>
+          </div>
+        </template>
+        <template v-else-if="s.modal === 'generate'">
+          <h3>{{ batchModel.name }}</h3>
+          <p class="muted smalltext">
+            {{
+              prefs.mode === 'depth'
+                ? '深度 ' +
+                  prefs.depth +
+                  ' 层' +
+                  (prefs.depthSeconds
+                    ? '，每局面最多 ' + prefs.depthSeconds + ' 秒'
+                    : '')
+                : '每局面 ' + prefs.ms + ' ms'
+            }}
+            · {{ batchResources.threads }} 线程 · {{ batchResources.hash }} MB ·
+            {{ batchModel.multi ? prefs.pv : 1 }} 路候选
+          </p>
+          <label class="field"
+            >推演起点
+            <select v-model="s.form.current" :disabled="s.generation?.running">
+              <option :value="false">标准开局</option>
+              <option :value="true">当前局面</option>
+            </select>
+          </label>
+          <label class="field"
+            >新增局面数
+            <NumberField
+              v-model="prefs.generateCount"
+              label="新增局面数"
+              :max="maxBatch"
+              :disabled="s.generation?.running"
+            />
+          </label>
+          <p class="muted smalltext" v-if="estimate && !s.generation?.running">
+            预计搜索用时约 {{ estimate }}，不含读写和启动时间。
+          </p>
+          <p class="muted smalltext">
+            优先推演引擎推荐的走法{{
+              variant === 'jieqi' ? '及可能的翻子结果' : ''
+            }}，跳过已有评分。
+            开始后会开启本地局面库并占用引擎。关闭窗口会停止生成，已保存的局面会保留。
+          </p>
+          <div v-if="s.generation" class="generation-status" role="status">
+            <div class="row spread">
+              <b>{{
+                s.generation.message ||
+                (s.generation.cancel ? '正在停止' : '正在生成')
+              }}</b>
+              <span>{{ s.generation.done }} / {{ s.generation.target }}</span>
+            </div>
+            <progress :max="s.generation.target" :value="s.generation.done" />
+            <div class="muted smalltext">
+              已跳过 {{ s.generation.skipped }} 个已有局面 ·
+              {{ s.generation.failed }} 个未取得完整评分
+            </div>
+          </div>
+          <div class="end">
+            <button
+              v-if="s.generation?.running"
+              class="standard danger"
+              :disabled="s.generation.cancel"
+              @click="stopGeneration"
+            >
+              停止生成
+            </button>
+            <template v-else>
+              <button class="standard" @click="close">关闭</button>
+              <button
+                class="standard solid"
+                :disabled="!validCount || !!generationBlock"
+                @click="startGeneration"
+              >
+                开始生成
+              </button>
+            </template>
           </div>
         </template>
         <template v-else-if="['new', 'ai'].includes(s.modal)">
@@ -1428,3 +1530,18 @@ const commands = [
     </article>
   </div>
 </template>
+<style scoped>
+.generation-status {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.generation-status progress {
+  width: 100%;
+  height: 10px;
+  margin: 8px 0;
+  accent-color: var(--accent);
+}
+</style>
