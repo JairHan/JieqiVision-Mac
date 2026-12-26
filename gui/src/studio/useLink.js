@@ -54,7 +54,7 @@ export function useLink({
 }) {
   const ui = reactive({
     mode: '',
-    route: 'mouse',
+    route: windows ? 'mouse' : 'window',
     device: '',
     session: null,
     paused: false,
@@ -183,6 +183,17 @@ export function useLink({
     gap: () => prefs.gap,
     stable: actionable,
     resilient: true,
+    macRecovery: !windows,
+    allowLanding: () =>
+      ui.mode === 'live' &&
+      ui.known &&
+      !ui.estimated &&
+      !s.modal &&
+      !ui.paused &&
+      !ui.crop &&
+      !ui.pending &&
+      !gameResult.value &&
+      !['covered', 'lost', 'paused'].includes(ui.phase),
     checkingButton: () =>
       !!(series?.state.checkingButton || series?.state.triggered),
     route: () => ui.route,
@@ -302,6 +313,11 @@ export function useLink({
       return
     }
     // 与画面刷新分开计时，静止也可重新取帧。长时间遮挡只低频检查，用户停止或换窗立即撤销。
+    if (!windows && control.expectedMove()) {
+      // 本手回读已拥有独立的有限取帧计划，识别器和巡检器不再叠加主动刷新。
+      if (control.waitingForChange.value) ui.message = '保留局面，等待实际走子'
+      return
+    }
     if (round >= 5 && !ui.pending) {
       ui.message = state.value
         ? gameResult.value
@@ -573,6 +589,9 @@ export function useLink({
       ui.duplicates++
       return
     }
+    const signalRestored = ui.blockedSeq !== null || ui.phase === 'lost'
+    const geometryChanged =
+      frame.geometry != null && ui.geometry !== frame.geometry
     ui.windowId = frame.window || 0
     ui.geometry = frame.geometry || 0
     ui.age = Math.max(0, +frame.age || 0)
@@ -588,6 +607,10 @@ export function useLink({
     }
     ui.latestSeq = frame.sequence || 0
     ui.blockedSeq = null
+    // 选中棋子可能使这一帧处于抬起状态。允许重新发起独立的选中核验，
+    // 此处不把候选画面当作可直接落子的稳定局面。
+    if (signalRestored && control.expectedMove() && !frame.cached)
+      control.wake('ready')
     ui.seen++
     if (!frame.cached) ui.cost = frame.cost || 0
     if (frame.grid && frame.source) {
@@ -677,6 +700,9 @@ export function useLink({
       return
     }
     applyVision(v, result)
+    if (!windows && !frame.cached && ui.mode === 'live' && actionable.value) {
+      control.wake(geometryChanged || signalRestored ? 'ready' : 'frame')
+    }
   }
   function resetState() {
     if (s.modal === 'series') {
@@ -741,7 +767,7 @@ export function useLink({
     resetState()
     ui.profileClock = null
     ui.bindClock = false
-    ui.route = 'mouse'
+    ui.route = windows ? 'mouse' : 'window'
     ui.device = ''
     series.stop()
     ui.mode = info.state === 'off' ? '' : info.state
@@ -1043,7 +1069,9 @@ export function useLink({
     })
   }
   let supervision = 0,
-    lastProbe = 0
+    lastProbe = 0,
+    lastContext = '',
+    probes = 0
   function supervise() {
     // 普通侦听器负责即时响应。这个低频检查覆盖静止棋盘、后台延迟以及错过一次状态通知的情况。
     if (
@@ -1062,9 +1090,22 @@ export function useLink({
     )
       return
     if (!actionable.value || series.state.triggered) {
+      if (!windows && (control.expectedMove() || ui.phase === 'lost')) return
+      const context = [
+        ui.session,
+        ui.geometry,
+        series.state.triggered,
+        s.doc.id,
+        s.doc.cursor,
+      ].join('/')
+      if (context !== lastContext) {
+        probes = 0
+        lastContext = context
+      }
       const now = performance.now()
       if (
         !recheck &&
+        (windows || probes < 2) &&
         now - lastProbe > (control.armed.value ? 1050 : 2500) &&
         (['soft', 'settling', 'covered', 'lost', 'searching'].includes(
           ui.phase,
@@ -1072,6 +1113,7 @@ export function useLink({
           series.state.triggered)
       ) {
         lastProbe = now
+        probes++
         native('retry').catch(() => {})
       }
       return

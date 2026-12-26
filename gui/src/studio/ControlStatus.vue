@@ -39,7 +39,7 @@ function details(e) {
         }}</b>
       </div>
       <div class="field">
-        模拟鼠标
+        {{ u.route === 'window' ? '窗口事件' : '事件投递' }}
         <b :class="access.post ? 'good' : 'danger'">{{
           access.post ? '允许发送点击' : '尚未允许'
         }}</b>
@@ -48,7 +48,7 @@ function details(e) {
         当前版本 {{ access.version }} · {{ access.path }}
       </p>
       <p v-if="!access.post && access.accessibility" class="smalltext">
-        辅助功能已生效，当前进程尚未取得模拟鼠标权限。请按 ⌘Q
+        辅助功能已生效，当前进程尚未取得事件投递权限。请按 ⌘Q
         退出棋眸，重新打开并选回游戏窗口。游戏无需退出。
       </p>
       <p

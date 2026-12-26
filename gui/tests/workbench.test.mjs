@@ -60,6 +60,7 @@ function setup(
     auto = true,
     background = true,
     fastHit = true,
+    handleInput = null,
   } = {},
 ) {
   const previous = {
@@ -100,6 +101,10 @@ function setup(
   }
   async function native(a) {
     requests.push(a)
+    if (handleInput) {
+      const answer = handleInput(a, p)
+      if (answer !== undefined) return answer
+    }
     if (a.op === 'send') {
       if (a.text === 'uci') emit(a, 'uciok')
       if (a.text === 'isready') emit(a, 'readyok')
@@ -318,4 +323,81 @@ test('换色赛的固定暗底和积分重算不泄露到盘面或重复计分',
   assert.deepEqual(points(s), [2, 0])
   finishMatch(s.games[0], '1/2-1/2', '改判')
   assert.deepEqual(points(s), [1.5, 0.5])
+})
+
+test('工作台实钟 · 选子后短暂失联，恢复时只补终点，双步回读继续走下一手', async (t) => {
+  let partial = true,
+    seq = 0,
+    landed = 0
+  const f = setup(t, {
+    handleInput(a, p) {
+      if (a.op === 'play' && partial) {
+        partial = false
+        return { phase: 'source', partial: '窗口位置已变', hand: 'local' }
+      }
+      if (a.op === 'reviewHand') {
+        return {
+          selected: true,
+          sequence: ++seq,
+          permit: 'held',
+          frame: picture(p),
+        }
+      }
+      if (a.op === 'landHand') {
+        assert.equal(a.move, 'h2e2')
+        assert.equal(a.hand, 'local')
+        landed++
+        return { landed: true }
+      }
+    },
+  })
+  await f.connect()
+  const link = f.studio.link
+  assert.equal(link.ui.route, 'window')
+  await link.control.toggle()
+  await waitFor(() => !partial)
+  window.onStreamLag(90)
+  await delay(350)
+  assert.equal(landed, 0)
+  f.feed()
+  await waitFor(() => landed === 1)
+  assert.equal(link.control.deliveryPhase.value, 'pair')
+  assert.equal(f.requests.find((a) => a.op === 'arm').method, 'window')
+  const pair = advance(advance(f.position(), 'h2e2'), 'h9g7')
+  f.feed(pair)
+  await waitFor(() => f.played.length === 1)
+  assert.equal(link.ui.bridged, 1)
+  assert.equal(f.played[0].move, 'b0c2')
+  assert.equal(landed, 1)
+  assert.equal(
+    f.requests.filter((a) => a.op === 'play' && a.move === 'h2e2').length,
+    1,
+  )
+  assert(link.control.armed.value)
+})
+
+test('工作台实钟 · 完整报送且连续 51 帧原局面时停止主动取帧，新着到达自动恢复', async (t) => {
+  const f = setup(t)
+  await f.connect()
+  const c = f.studio.link.control
+  await c.toggle()
+  await waitFor(() => f.played.length === 1)
+  for (let n = 0; n < 51; n++) {
+    f.feed(undefined, 1)
+    await delay(135)
+  }
+  assert(c.armed.value && c.waitingForChange.value)
+  assert.equal(c.expectedForFollow(), '')
+  assert.equal(c.expectedMove(), 'h2e2')
+  const retries = () => f.requests.filter((a) => a.op === 'retry').length
+  assert(retries() <= 4)
+  const calls = retries()
+  await delay(970)
+  assert.equal(retries(), calls)
+  assert.equal(f.played.length, 1)
+  f.feed(advance(advance(f.position(), 'h2e2'), 'h9g7'))
+  await waitFor(() => f.played.length === 2)
+  assert.equal(f.played[1].move, 'b0c2')
+  assert(!c.waitingForChange.value)
+  assert(c.armed.value)
 })

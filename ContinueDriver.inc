@@ -1,5 +1,5 @@
 -(void)stopNext:(NSString*)reason {
-    ++seriesEpoch;seriesDevice=nil;seriesFocus=nil;
+    ++seriesEpoch;seriesDevice=nil;seriesFocus=nil;seriesRoute=nil;
     BOOL active=continueKey!=nil;
     completedButtons=nil;continueKey=nil;continueSteps=nil;continueBusy=NO;
     lastProbeSequence=matchSequence=0;
@@ -101,7 +101,7 @@
         [self stopNext:nil];
         if(paused){reply(nil,@"跟随已暂停");return;}
         if(mirrorPID==getpid()||CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID))){
-            reply(nil,@"请选择前台可见的外部游戏窗口");return;
+            reply(nil,@"请选择可见的外部游戏窗口");return;
         }
         NSArray *steps=a[@"steps"];
         if(![steps isKindOfClass:NSArray.class]||steps.count<1||steps.count>6||
@@ -116,10 +116,12 @@
         if(phone&&(!AndroidInput::validID(device)||![permittedDevices containsObject:device])){
             reply(nil,@"请先检测并选择已授权的安卓设备");return;
         }
-        if(!phone&&![a[@"method"]isEqual:@"mouse"]){reply(nil,@"请选择续盘方式");return;}
-        NSString *error=phone?nil:[self inputError:@"mouse"];
+        NSString *route=a[@"method"]?:@"window";
+        if(![@[@"adb",@"window",@"mouse"]containsObject:route]){reply(nil,@"请选择续盘方式");return;}
+        NSString *error=[self inputError:route];
         if(error){reply(nil,error);return;}
         if(![self reservePanic]){reply(nil,@"紧急停止键被占用");return;}
+        seriesRoute=route;
         completedButtons=[NSMutableIndexSet indexSet];anyOrder=[a[@"any"] boolValue];
         continueSteps=[steps copy];continueKey=NSUUID.UUID.UUIDString;
         continueIndex=0;continuedCount=0;continueLimit=MAX(0,MIN(50,[a[@"limit"] integerValue]));
@@ -142,7 +144,7 @@
             });
             return;
         }
-        [self focusSource];
+        if([seriesRoute isEqual:@"mouse"])[self focusSource];
         reply(continueKey,nil);return;
     }
     if(!continueKey||![continueKey isEqual:a[@"key"]]||paused){reply(nil,@"续盘已关闭");return;}
@@ -164,7 +166,7 @@
         reply(@{@"state":@"done"},nil);return;
     }
     if(!seriesDevice&&!CGPreflightPostEventAccess()){
-        [self stopNext:@"鼠标权限已失效，请查看「权限检测」"];reply(nil,@"鼠标权限已失效");return;
+        [self stopNext:@"事件投递权限已失效，请查看「权限检测」"];reply(nil,@"事件投递权限已失效");return;
     }
     if(!activatedAt)activatedAt=now;
     if(continueIndex&&now-activatedAt>30){
@@ -174,11 +176,15 @@
     if(continueBusy||waitingFrame||inputInFlight||now<releasedAfter||now<nextCheck){
         reply(@{@"state":@"idle"},nil);return;
     }
-    if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
+    const bool directed=[seriesRoute isEqual:@"window"];
+    if(!directed&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
         matchAt=0;lastProbeSequence=0;reply(@{@"state":@"front"},nil);return;
     }
     CGRect rect=visibleBounds(mirrorID,mirrorPID);
 
+    if(CGRectIsEmpty(rect)){
+        matchAt=0;lastProbeSequence=0;reply(@{@"state":@"suspended"},nil);return;
+    }
     const int epoch=version.load();
     NSString *key=continueKey;
     // 第一遍只用共享流已有图像找候选，避免每隔半秒强制刷新静止棋盘、挤占落子复核。
@@ -241,18 +247,17 @@
                     if(time-self->matchAt<.32){reply(@{@"state":@"confirming",@"button":@(matched+1)},nil);return;}
                     CGPoint pt=CGPointMake(rect.origin.x+rect.size.width*hit.x,rect.origin.y+rect.size.height*hit.y);
                     BOOL ok=CACurrentMediaTime()-stamp<.90&&(self->seriesDevice||CGPreflightPostEventAccess())&&self->stream&&!self->suspended&&
-                        self->mirrorPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier&&
                         !CGRectIsEmpty(rect)&&CGRectEqualToRect(rect,visibleBounds(self->mirrorID,self->mirrorPID))&&
                         fabs(rect.size.width*ratio/rect.size.height-1)<.02&&
+                        (directed||(self->mirrorPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier&&
                         insideSelectedWindow(pt,self->mirrorID)&& !NSEvent.pressedMouseButtons&&
-                        !(NSEvent.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift));
-                    if(!ok){self->matchAt=0;self->lastProbeSequence=0;reply(@{@"state":@"front"},nil);return;}
+                        !(NSEvent.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift))));
+                    if(!ok){self->matchAt=0;self->lastProbeSequence=0;reply(@{@"state":directed?@"suspended":@"front"},nil);return;}
                     // 在图像处理期间若用户已跳转至别的画面，再在最新帧上原位核对一次，不能使用旧坐标。
                     NSDictionary *button=self->continueSteps[matched];
                     if(self->latest!=(__bridge CGImageRef)snapshot&&!ContinueControl::stillMatches(button,self->latest,hit)){
                         self->matchAt=0;reply(@{@"state":@"waiting"},nil);return;
                     }
-                    [self holdMove];
                     self->matchAt=0;
                     self->continueBusy=YES;
                     void (^doneClick)(BOOL)=^(BOOL sent){
@@ -268,6 +273,7 @@
                             [self cancelMove:@"续盘点击失败，请核对窗口后重新开启走棋"];
                             [self stopNext:error];reply(nil,error);return;
                         }
+                        [self holdMove];
                         self->activatedAt=CACurrentMediaTime();
                         self->nextCheck=self->activatedAt+self->continueDelay;
                         self->lastSeriesClick=CGPointMake(hit.x,hit.y);self->lastSeriesIndex=matched;
@@ -280,7 +286,7 @@
                         reply(@{@"state":@"clicked",@"count":@(completed),@"button":@(matched+1),@"done":@(done),@"final":@(final)},nil);
                     };
                     if(self->seriesDevice)[self sendSeriesToPhone:button location:hit window:rect point:pt complete:doneClick];
-                    else doneClick(postClick(pt));
+                    else doneClick(directed?postWindowClick(pt,self->mirrorID,self->mirrorPID,rect):postClick(pt));
                 });
             }
         });

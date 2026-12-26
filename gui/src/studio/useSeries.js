@@ -300,7 +300,8 @@ export function useSeries({
       const reply = await native('seriesArm', {
         ...copy(state.plan),
         session: ui.session,
-        method: phone ? 'adb' : 'mouse',
+        // 只有明确选择兼容鼠标时才发送系统级点击。控件和手机投屏的续盘默认也绑定原窗口。
+        method: phone ? 'adb' : ui.route === 'mouse' ? 'mouse' : 'window',
         serial: phone ? ui.device : '',
       })
       if (!reply || request !== epoch) {
@@ -428,7 +429,10 @@ export function useSeries({
       tag = roundTag
     polling = true
     try {
-      const res = await native('seriesCheck', { key: old, session: ui.session })
+      const res = await native('seriesCheck', {
+        key: old,
+        session: ui.session,
+      })
       if (old !== key || tag !== roundTag || !state.armed) return
       if (res.state === 'idle') return
       state.checkingButton = res.state === 'confirming'

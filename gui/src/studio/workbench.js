@@ -101,6 +101,13 @@ export function createJournal() {
       signal: scene.signal,
       mode: scene.mode,
     }
+    // 只记几何代号及枚举方式，不导出窗口编号、进程、坐标或操作凭据。
+    if (scene.mode === 'live') {
+      if (Number.isSafeInteger(scene.geometry))
+        payload.geometry = scene.geometry
+      if (['window', 'mouse', 'ax', 'adb'].includes(scene.route))
+        payload.route = scene.route
+    }
     for (const name of [
       'role',
       'attempt',

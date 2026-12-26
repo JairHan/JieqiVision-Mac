@@ -104,6 +104,7 @@ function fixture(t, override = {}) {
         game,
         engine,
         resilient: override.resilient ?? true,
+        allowLanding: override.allowLanding,
         checkingButton: override.checkingButton,
         turn,
         state,
@@ -506,4 +507,374 @@ test('T41 等回读时快速关开自动走棋，保留本手的发送锁', asyn
   index = 2
   await s.suggest('h9e9')
   assert.deepEqual(s.sent, ['h7h9', 'h9e9'])
+})
+
+// 用可控时钟覆盖长时间无变化、迟到应手和断流。每次先清空 Vue 与微任务队列，
+// 避免把尚在等待原生异步响应的复核当作已经完成。
+function playClock(t) {
+  let now = 0
+  const pending = []
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    const timer = { at: now + ms, fn, args, active: true }
+    pending.push(timer)
+    return timer
+  })
+  t.mock.method(globalThis, 'clearTimeout', (timer) => {
+    if (timer && typeof timer === 'object') timer.active = false
+  })
+  const settle = async () => {
+    await nextTick()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  return async (ms) => {
+    const stop = now + ms
+    await settle()
+    for (let i = 0; i < 1000; i++) {
+      const first = pending
+        .filter((v) => v.active && v.at <= stop)
+        .sort((a, b) => a.at - b.at)[0]
+      if (!first) {
+        now = stop
+        await settle()
+        return
+      }
+      first.active = false
+      now = first.at
+      first.fn(...first.args)
+      await settle()
+    }
+    assert.fail('计时器未能收敛')
+  }
+}
+
+const taggedSource = { partial: '终点未发', hand: 'hand-1', phase: 'source' }
+
+test('Mac 默认定向到原窗口，终点确定未发时需两张独立新帧，只补终点一次', async (t) => {
+  const tick = playClock(t)
+  let seq = 10
+  const landings = []
+  let armedWith
+  const s = fixture(t, {
+    arm(data) {
+      armedWith = data
+      return 'game'
+    },
+    identity: () => 'original:round:ply',
+    play: () => taggedSource,
+    reviewHand: () => ({
+      selected: true,
+      frame: picture(start),
+      sequence: ++seq,
+      permit: 'destination-only',
+    }),
+    landHand(data) {
+      landings.push(data)
+      return { landed: true }
+    },
+    closeHand: () => true,
+    retry: () => true,
+  })
+  await s.play.toggle()
+  assert.equal(armedWith.method, 'window')
+  await s.suggest('h7h9')
+  assert.equal(s.play.deliveryPhase.value, 'source')
+  await tick(259)
+  assert.equal(landings.length, 0)
+  await tick(241)
+  assert.equal(landings.length, 1)
+  assert.deepEqual(landings[0], {
+    key: 'game',
+    fen: toFen(start),
+    move: 'h7h9',
+    hand: 'hand-1',
+    sequence: 12,
+    permit: 'destination-only',
+    grid: [60, 60, 100, 100],
+  })
+  assert.equal(s.play.deliveryPhase.value, 'pair')
+  await tick(60000)
+  assert.equal(s.calls.filter((k) => k === 'play').length, 1)
+  assert.equal(s.calls.filter((k) => k === 'landHand').length, 1)
+  assert(s.play.armed.value)
+  await s.follow('h7h9', 'd7e9')
+  assert.equal(s.play.expectedMove(), '')
+  assert.equal(s.play.deliveryPhase.value, 'idle')
+  assert.equal(s.calls.filter((k) => k === 'closeHand').length, 1)
+})
+
+for (const reason of [
+  '重复序号',
+  '缺少选中态',
+  '缓存画面',
+  '错误棋局',
+  '抬起别的棋子',
+  '授权票据为空',
+]) {
+  test('落点复核拒绝' + reason + '，静态一分钟后不再自我确认', async (t) => {
+    const tick = playClock(t)
+    let n = 0
+    const s = fixture(t, {
+      play: () => taggedSource,
+      reviewHand: () => {
+        const frame = picture(
+          reason === '错误棋局' ? advance(start, 'h7h9') : start,
+        )
+        if (reason === '缓存画面') frame.cached = true
+        if (reason === '抬起别的棋子')
+          frame.woodCheck[2] = [2, 860, 560, 56, 0, 0, true]
+        return {
+          frame,
+          sequence: reason === '重复序号' ? 1 : ++n,
+          selected: reason !== '缺少选中态',
+          permit: reason === '授权票据为空' ? '' : 'token',
+        }
+      },
+      retry: () => true,
+    })
+    await s.play.toggle()
+    await s.suggest('h7h9')
+    await tick(12000)
+    const length = s.calls.length
+    for (let i = 0; i < 60; i++) {
+      s.play.wake('frame')
+      s.play.recover()
+      await tick(900)
+    }
+    assert.equal(s.calls.length, length)
+    assert.equal(s.calls.filter((k) => k === 'play').length, 1)
+    assert.equal(s.calls.filter((k) => k === 'reviewHand').length, 5)
+    assert(!s.calls.includes('landHand'))
+    assert(s.play.waitingForChange.value && s.play.armed.value)
+    assert.equal(s.play.expectedForFollow(), '')
+  })
+}
+
+for (const circumstance of ['急停', '换局', '真实回读', '开始续盘']) {
+  test('补点前发生' + circumstance + '，迟到的选中凭据失效', async (t) => {
+    const tick = playClock(t)
+    let sequence = 0,
+      resume
+    const answer = () => ({
+      selected: true,
+      frame: picture(start),
+      sequence: ++sequence,
+      permit: 'good',
+    })
+    const s = fixture(t, {
+      play: () => taggedSource,
+      reviewHand: () =>
+        sequence
+          ? new Promise((r) => {
+              resume = r
+            })
+          : answer(),
+      retry: () => true,
+      closeHand: () => true,
+    })
+    await s.play.toggle()
+    await s.suggest('h7h9')
+    await tick(510)
+    assert.equal(typeof resume, 'function')
+    if (circumstance === '急停') window.onMoveDisabled('已紧急停止')
+    if (circumstance === '换局') s.play.beginRound()
+    if (circumstance === '开始续盘') s.play.hold('下一局', true)
+    if (circumstance === '真实回读') await s.follow('h7h9', 'd7e9')
+    resume(answer())
+    await tick(10000)
+    assert(!s.calls.includes('landHand'))
+    assert.equal(s.calls.filter((op) => op === 'play').length, 1)
+    assert.equal(s.play.armed.value, circumstance !== '急停')
+  })
+}
+
+test('两个点均已投递时最多四次新帧请求，迟来的合法连走能继续下一手', async (t) => {
+  const tick = playClock(t)
+  const s = fixture(t, {
+    play: () => ({ phase: 'pair', hand: 'pair' }),
+    retry: () => true,
+    closeHand: () => true,
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  for (let i = 0; i < 67; i++) {
+    await tick(900)
+    s.play.recover()
+    s.play.wake('frame')
+  }
+  assert.equal(s.calls.filter((k) => k === 'retry').length, 4)
+  assert.equal(s.play.deliveryPhase.value, 'unconfirmed')
+  assert.equal(s.calls.filter((k) => k === 'play').length, 1)
+  assert(!s.calls.includes('reviewHand'))
+  assert(!s.calls.includes('landHand'))
+  assert.equal(s.play.expectedForFollow(), '')
+  await s.follow('h7h9', 'd7e9')
+  await s.suggest('h9e9')
+  assert.equal(s.calls.filter((k) => k === 'play').length, 2)
+  assert.equal(s.play.expectedMove(), 'h9e9')
+  assert(!s.play.waitingForChange.value)
+})
+
+test('窗口失焦后复核有上限，只接受同一绑定的可用通知', async (t) => {
+  const tick = playClock(t)
+  let ready = false
+  const s = fixture(t, {
+    recheck: () =>
+      ready
+        ? { ticket: 'checked', frame: picture(start) }
+        : { waiting: true, retry: true, block: 'window', reason: '等待窗口' },
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  for (let i = 0; i < 67; i++) {
+    s.play.recover()
+    s.play.wake('frame')
+    await tick(900)
+  }
+  assert.equal(s.calls.filter((k) => k === 'recheck').length, 4)
+  assert(s.play.waitingForChange.value)
+  ready = true
+  window.onMoveReady({ key: 'stale' })
+  await tick(900)
+  assert.equal(s.sent.length, 0)
+  window.onMoveReady({ key: 'game' })
+  await tick(30)
+  assert.deepEqual(s.sent, ['h7h9'])
+  assert(!s.play.waitingForChange.value)
+})
+
+test('缺帧或持续无效证据时不会被同盘新序号无限唤醒', async (t) => {
+  const tick = playClock(t)
+  let ready = false
+  const s = fixture(t, {
+    recheck: () =>
+      ready
+        ? { ticket: 'checked', frame: picture(start) }
+        : { retry: true, block: 'frame' },
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  for (let i = 0; i < 67; i++) {
+    await tick(900)
+    s.play.wake('frame')
+    s.play.recover()
+  }
+  assert.equal(s.calls.filter((k) => k === 'recheck').length, 10)
+  assert(s.play.waitingForChange.value)
+  assert.equal(s.sent.length, 0)
+  ready = true
+  s.play.wake('ready')
+  await tick(30)
+  assert.deepEqual(s.sent, ['h7h9'])
+})
+
+test('原窗口长时间未就绪时停止重复绑定，恢复通知后继续', async (t) => {
+  const tick = playClock(t)
+  let ready = false
+  const s = fixture(t, {
+    resumeMove: () => (ready ? { ready: true } : { waiting: true }),
+  })
+  await s.play.toggle()
+  s.play.hold('等待恢复')
+  for (let i = 0; i < 67; i++) {
+    await tick(900)
+    s.play.recover()
+  }
+  assert.equal(s.calls.filter((k) => k === 'resumeMove').length, 3)
+  assert(s.play.held.value && s.play.armed.value)
+  ready = true
+  window.onMoveReady({ key: 'game' })
+  await tick(500)
+  assert(!s.play.held.value && s.play.armed.value)
+  await s.suggest('h7h9')
+  assert.deepEqual(s.sent, ['h7h9'])
+})
+
+test('长遮挡后有真实恢复通知才再查选中状态，晚补点后仍有独立回读期限', async (t) => {
+  const tick = playClock(t)
+  let blocked = true,
+    seq = 0
+  const s = fixture(t, {
+    allowLanding: () => !blocked,
+    play: () => taggedSource,
+    retry: () => true,
+    reviewHand: () => ({
+      selected: true,
+      sequence: ++seq,
+      frame: picture(start),
+      permit: 'same',
+    }),
+    landHand: () => ({ landed: true }),
+    closeHand: () => true,
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  await tick(7300)
+  assert(s.play.waitingForChange.value)
+  assert.equal(s.play.landingChecks.value, 0)
+  s.play.wake('frame')
+  await tick(120)
+  assert.equal(seq, 0)
+  blocked = false
+  s.play.wake('ready')
+  await tick(500)
+  assert.equal(s.play.landings.value, 1)
+  assert(!s.play.waitingForChange.value)
+  await tick(7600)
+  assert(s.play.waitingForChange.value)
+  assert.equal(s.play.landings.value, 1)
+  assert.equal(s.play.landingChecks.value, 2)
+  await s.follow('h7h9', 'd7e9')
+  assert(!s.play.waitingForChange.value)
+})
+
+test('确认本手未走只允许用户主动触发，取消保持防重，确认后重新分析', async (t) => {
+  const tick = playClock(t)
+  let confirmCount = 0,
+    confirmed = false
+  const s = fixture(t, { identity: () => 1, retry: () => true })
+  window.confirm = () => {
+    confirmCount++
+    return confirmed
+  }
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  await tick(60000)
+  assert.equal(confirmCount, 0)
+  s.play.retryNow()
+  assert.equal(confirmCount, 1)
+  assert.equal(s.play.expectedMove(), 'h7h9')
+  s.play.recover()
+  assert.equal(s.sent.length, 1)
+  confirmed = true
+  s.play.retryNow()
+  await tick(480)
+  assert.equal(confirmCount, 2)
+  assert(!s.play.expectedMove() && !s.play.held.value)
+  assert.equal(s.sent.length, 1)
+  await s.suggest('h7h9')
+  assert.equal(s.sent.length, 2)
+})
+
+test('权限撤销后迟到的选中证据无法点击，也不会向鼠标方式降级', async (t) => {
+  const tick = playClock(t)
+  let method
+  const s = fixture(t, {
+    arm(a) {
+      method = a.method
+      return 'game'
+    },
+    play: () => taggedSource,
+    retry: () => true,
+    reviewHand: () => {
+      throw Error('辅助功能授权已结束')
+    },
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  await tick(30000)
+  assert.equal(method, 'window')
+  assert(s.play.needsPermission.value && !s.play.armed.value)
+  assert(!s.calls.includes('landHand'))
+  assert.equal(s.calls.filter((k) => k === 'arm').length, 1)
 })

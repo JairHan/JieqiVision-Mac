@@ -206,7 +206,9 @@ function toggleAuto() {
           class="smalltext"
           role="status"
           :class="
-            c.waitingForReceipt.value || c.needsPermission.value
+            c.waitingForReceipt.value ||
+            c.waitingForChange.value ||
+            c.needsPermission.value
               ? 'danger'
               : c.armed.value
                 ? 'good'
@@ -215,6 +217,18 @@ function toggleAuto() {
         >
           {{ c.hint.value }}
         </p>
+        <div v-if="!windows && c.waitingForChange.value" class="row spread">
+          <span class="smalltext muted">{{
+            c.receipt.value ? '实际走成后会自动继续' : '不会重复请求点击'
+          }}</span>
+          <button
+            class="textlink"
+            :disabled="c.posting() || !link.actionable.value || c.once.value"
+            @click="c.retryNow"
+          >
+            {{ c.receipt.value ? '确认本手未走' : '重新复核' }}
+          </button>
+        </div>
         <button
           v-if="!windows && (c.armed.value || link.series.state.armed)"
           class="textlink"

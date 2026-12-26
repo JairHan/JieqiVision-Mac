@@ -73,15 +73,19 @@ async function inspect() {
     shot.value = { marks: value.marks, image: value.image }
     reason.value = !value.mapped
       ? '窗口比例或位置异常，请恢复窗口后重试'
-      : !value.visible
-        ? '起点或终点被遮挡，走棋前请把游戏窗口置前'
-        : u.route === 'adb'
-          ? '投屏坐标已对齐，实际触控还需手机画面复核'
-          : u.route === 'ax'
-            ? '坐标已对齐，画布游戏请用 macOS 鼠标'
-            : value.access.post
-              ? '坐标已对齐，模拟鼠标权限可用'
-              : '坐标已对齐，macOS 尚未允许模拟鼠标'
+      : u.route === 'window'
+        ? value.access.post
+          ? '所选窗口坐标已对齐，定向投递权限可用。是否接收取决于客户端'
+          : '坐标已对齐，系统尚未允许事件投递'
+        : !value.visible
+          ? '起点或终点被遮挡，走棋前请把游戏窗口置前'
+          : u.route === 'adb'
+            ? '投屏坐标已对齐，实际触控还需手机画面复核'
+            : u.route === 'ax'
+              ? '坐标已对齐，画布游戏可尝试窗口定向'
+              : value.access.post
+                ? '坐标已对齐，模拟鼠标权限可用'
+                : '坐标已对齐，macOS 尚未允许模拟鼠标'
   } catch (err) {
     if (n === serial) {
       shot.value = null

@@ -1215,6 +1215,8 @@ const commands = [
                 {{ s.ponder.hits + s.ponder.misses }}</span
               >
               <span>复核重试 {{ link.control.retries.value }}</span>
+              <span v-if="!windows">选中复核 {{ link.control.landingChecks.value }}</span>
+              <span v-if="!windows">补发终点 {{ link.control.landings.value }}</span>
               <span>最近回读 {{ link.control.receiptMs.value || '—' }} ms</span>
               <span>工作线程 {{ e.threads || '—' }}</span>
             </div>

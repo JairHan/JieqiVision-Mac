@@ -8,6 +8,7 @@
 #include "EngineProfiles.hpp"
 #include "SampleStore.hpp"
 #include "MoveControl.hpp"
+#include "MoveEvidence.hpp"
 #include "ControlAccess.hpp"
 #include "AndroidInput.hpp"
 #include "ContinueControl.hpp"
@@ -48,6 +49,8 @@ typedef void (^Reply)(id,NSString *);
     NSInteger skin,streamRate;
     double lastSignal,signalCheck,lastCapture;
     BOOL suspended;
+    NSUInteger silentRefreshes;
+    BOOL waitingForVisible;
     NSPipe *pipeIn,*pipeOut;
     NSMutableData *pending;
     SCStream *stream;
@@ -83,7 +86,7 @@ typedef void (^Reply)(id,NSString *);
     NSURLSessionDataTask *cloudTask;
     std::atomic<int> inputEpoch;
     CGRect phoneScreen;
-    NSString *continueKey,*referenceKey,*seriesDevice,*seriesFocus;
+    NSString *continueKey,*referenceKey,*seriesDevice,*seriesFocus,*seriesRoute;
     std::atomic<int> seriesEpoch;
     NSArray *continueSteps;
     id referenceImage;
@@ -99,6 +102,11 @@ typedef void (^Reply)(id,NSString *);
     NSMutableIndexSet *completedButtons;
     BOOL anyOrder;
     NSString *armedKey,*mySide,*lastFen,*lastBest,*postedFen,*verifiedKey;
+    // 每手只保留本次选中窗口的稀疏颜色特征，原始复核图不离开进程。
+    MoveEvidence::Board verifiedBoard;
+    QMMoveHand *currentHand;
+    NSString *inputBlocker;
+    ClickPair blockedPoints;
     NSDictionary *verifiedFrame;
     CGRect verifiedBounds;
     double verifiedTime;
@@ -120,6 +128,8 @@ typedef void (^Reply)(id,NSString *);
 -(void)stopNext:(NSString*)message;
 -(void)holdMove;
 -(void)pauseInputForSignal;
+-(void)signalInputChange;
+-(void)forgetHand;
 -(void)finishWindowFrame:(CGImageRef)image time:(double)time;
 -(void)endScan:(id)sender;
 -(void)status:(NSString*)state message:(NSString*)msg;
@@ -130,6 +140,7 @@ typedef void (^Reply)(id,NSString *);
 #include "ContinueDriver.inc"
 #include "SearchDriver.inc"
 #include "StreamHealth.inc"
+#include "MoveRecovery.inc"
 #include "MoveDriver.inc"
 #include "BoardSamples.inc"
 -(void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -261,7 +272,7 @@ typedef void (^Reply)(id,NSString *);
 -(BOOL)setCompactBoard:(BOOL)on {
     if(compactWindow==on)return YES;
     if(window.styleMask&NSWindowStyleMaskFullScreen)return NO;
-    if(!inputInFlight)[self holdMove];
+    if(!inputInFlight&&!currentHand)[self holdMove];
     if(on){
         desktopFrame=window.frame;
         [window setFrameAutosaveName:@""];
@@ -288,7 +299,7 @@ typedef void (^Reply)(id,NSString *);
 }
 -(void)about:(id)sender {
     NSAlert *a=[NSAlert new];a.messageText=@"棋眸 · QiMou";
-    a.informativeText=@"象棋与揭棋 3.0.0  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n象棋  Pikafish / Fairy-Stockfish / ElephantEye\n揭棋  PikaJieQi / AB JChess / JQE\n\n仅在手动启用走棋或续盘后操作已选目标。使用 ⌃⌥. 可紧急停止。";
+    a.informativeText=[NSString stringWithFormat:@"象棋与揭棋 %@  ·  Apple Silicon\n界面  JieqiBox 0.7.2 / Velithia\n识别  JieqiModels / jieqi_ai / ONNX Runtime\n象棋  Pikafish / Fairy-Stockfish / ElephantEye\n揭棋  PikaJieQi / AB JChess / JQE\n\n仅在手动启用走棋或续盘后操作已选目标。使用 ⌃⌥. 可紧急停止。",NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]];
     [a runModal];
 }
 -(void)original:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/Applications/JieqiBox.app"]]; }
@@ -409,7 +420,7 @@ typedef void (^Reply)(id,NSString *);
     asyncMain(^{[self status:@"warning" message:err.localizedDescription];});
 }
 -(void)endScan:(id)sender {
-    ++streamRepair;selectedFilter=nil;observedRect=CGRectZero;streamAttempts=0;
+    ++streamRepair;selectedFilter=nil;observedRect=CGRectZero;streamAttempts=0;waitingForVisible=NO;
     [self resetSamples];
     [self cancelMove:@"共享结束"];[self stopNext:@"共享结束"];referenceImage=nil;referenceKey=nil;
     ++version;
@@ -444,7 +455,8 @@ typedef void (^Reply)(id,NSString *);
             mirrorPID=selected.owningApplication.processID;
         }
     }
-    ++streamRepair;streamAttempts=0;geometryEpoch=0;observedRect=CGRectZero;selectedFilter=filter;
+    ++streamRepair;streamAttempts=silentRefreshes=0;geometryEpoch=0;observedRect=CGRectZero;selectedFilter=filter;
+    waitingForVisible=NO;
     NSSize size=filter.contentRect.size;
     double scale=MIN(MAX(1.,filter.pointPixelScale),1800./MAX(1.,MAX(size.width,size.height)));
     SCStreamConfiguration *cfg=[SCStreamConfiguration new];
@@ -495,7 +507,7 @@ typedef void (^Reply)(id,NSString *);
     CGImageRef image=[ci createCGImage:src fromRect:src.extent];
     if(!image)return;
     if(latest)CGImageRelease(latest);
-    latest=image;changed=YES;repeats=0;suspended=NO;streamAttempts=0;
+    latest=image;changed=YES;repeats=0;suspended=NO;streamAttempts=0;silentRefreshes=0;
     ++captureSequence;
     lastCapture=CACurrentMediaTime();
     if(waitingFrame){
@@ -546,7 +558,7 @@ typedef void (^Reply)(id,NSString *);
        (matchAt&&CACurrentMediaTime()-matchAt<2.5))return;
     int token=version.load();
     [self nextWindowFrame:^(CGImageRef image,double time){
-        if(token!=self->version.load() || !self->stream || self->paused || !self->latest)return;
+        if(!image||token!=self->version.load() || !self->stream || self->paused || !self->latest)return;
         // 刷新只要求下一次推理跳过缓存。切换版本号会误撤销并发的选子与落子。
         self->forceScan=YES;
         self->changed=YES;self->repeats=1;
@@ -557,7 +569,8 @@ typedef void (^Reply)(id,NSString *);
     [self syncStreamGeometry];
     // 静止窗口仍有空闲信号。只有整个流沉默才做一次有限的原窗口刷新，不擅自切换目标。
     if(stream && !paused && !suspended && latest && !waitingFrame &&
-       CACurrentMediaTime()-lastSignal>3 && CACurrentMediaTime()-signalCheck>5){
+       silentRefreshes<2&&CACurrentMediaTime()-lastSignal>3 && CACurrentMediaTime()-signalCheck>5){
+        ++silentRefreshes;
         signalCheck=CACurrentMediaTime();
         [self pauseInputForSignal];
         [self emit:@"onStreamLag" value:@(sourceSession)];
@@ -752,6 +765,9 @@ typedef void (^Reply)(id,NSString *);
     if([op isEqual:@"previewMove"]){[self previewMove:a reply:reply];return;}
     if([op isEqual:@"recheck"]){[self recheck:a reply:reply];return;}
     if([op isEqual:@"play"]){[self play:a reply:reply];return;}
+    if([op isEqual:@"reviewHand"]){[self reviewHand:a reply:reply];return;}
+    if([op isEqual:@"landHand"]){[self landHand:a reply:reply];return;}
+    if([op isEqual:@"closeHand"]){[self closeHand:a reply:reply];return;}
     if([op isEqual:@"privacy"]){
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
         reply(@YES,nil);return;

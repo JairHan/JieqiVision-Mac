@@ -24,29 +24,56 @@
     repeats=0;changed=NO;
     [self status:@"warning" message:[NSString stringWithFormat:@"正在恢复原窗口共享 · 第 %lu 次",(unsigned long)streamAttempts]];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,streamAttempts*400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        if(token!=self->streamRepair||self->stream!=failed||!self->selectedFilter)return;
-        // 只对原来由用户选定且仍属于同一进程的窗口重建采样。授权已失效时不会再次申请。
-        if(CGRectIsEmpty(visibleBounds(self->mirrorID,self->mirrorPID))){
-            [self endScan:nil];[self status:@"warning" message:@"原窗口已不可见，请重新选择"];return;
-        }
-        SCStream *replacement=[[SCStream alloc]initWithFilter:self->selectedFilter configuration:self->mirrorConfig delegate:self];
-        self->stream=replacement;
-        NSError *problem=nil;
-        if(![replacement addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_get_main_queue() error:&problem]){
-            [self streamFailed:replacement error:problem];return;
-        }
-        [replacement startCaptureWithCompletionHandler:^(NSError *issue){
-            if(issue)asyncMain(^{[self streamFailed:replacement error:issue];});
-        }];
+        [self restartSelectedStream:failed token:token];
     });
 }
+-(void)restartSelectedStream:(SCStream*)failed token:(NSUInteger)token {
+    if(token!=streamRepair||stream!=failed||!selectedFilter)return;
+    if(CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID))){
+        // 最小化期间只等原编号和所属进程重新可见，不循环重建流，更不按标题绑定另一窗口。
+        if(!CGRectIsEmpty(selectedBounds(mirrorID,mirrorPID,false))){
+            waitingForVisible=YES;
+            [self status:@"warning" message:@"已保留连线，等待原窗口恢复"];
+            return;
+        }
+        [self endScan:nil];[self status:@"warning" message:@"原窗口已关闭，请重新选择"];return;
+    }
+    waitingForVisible=NO;
+    SCStream *replacement=[[SCStream alloc]initWithFilter:selectedFilter configuration:mirrorConfig delegate:self];
+    stream=replacement;
+    NSError *problem=nil;
+    if(![replacement addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_get_main_queue() error:&problem]){
+        [self streamFailed:replacement error:problem];return;
+    }
+    [replacement startCaptureWithCompletionHandler:^(NSError *issue){
+        if(issue)asyncMain(^{[self streamFailed:replacement error:issue];});
+    }];
+}
+// 此通知只标记环境由不可用变为可用。收件方必须重新取独立帧，不能凭通知直接点棋盘。
+-(void)signalInputChange {
+    if(!armedKey||!inputBlocker||!stream||paused||suspended||!latest||inputInFlight||[self inputUnavailable])return;
+    CGRect target=visibleBounds(mirrorID,mirrorPID);
+    if(CGRectIsEmpty(target))return;
+    if([inputBlocker isEqual:@"points"]&&![self usesWindowEvents]&&
+       CGRectEqualToRect(target,verifiedBounds)&&
+       (!insideSelectedWindow(blockedPoints.source,mirrorID)||!insideSelectedWindow(blockedPoints.destination,mirrorID)||
+        NSEvent.pressedMouseButtons||(NSEvent.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift))))return;
+    inputBlocker=nil;
+    [self emit:@"onMoveReady" value:@{@"session":@(sourceSession),@"key":armedKey}];
+}
 -(void)syncStreamGeometry {
-    if(!mirrorID||!stream||!mirrorConfig||suspended||paused||waitingFrame||inputInFlight||continueBusy)return;
+    if(!mirrorID||!stream||!mirrorConfig||paused||waitingFrame||inputInFlight||continueBusy)return;
     double now=CACurrentMediaTime();
     if(now-lastGeometryCheck<.6)return;
     lastGeometryCheck=now;
     CGRect rect=visibleBounds(mirrorID,mirrorPID);
-    if(CGRectIsEmpty(rect))return;
+    if(waitingForVisible){
+        if(!CGRectIsEmpty(rect)||CGRectIsEmpty(selectedBounds(mirrorID,mirrorPID,false)))
+            [self restartSelectedStream:stream token:streamRepair];
+        return;
+    }
+    if(suspended||CGRectIsEmpty(rect))return;
+    [self signalInputChange];
     if(!CGRectIsEmpty(observedRect)&&!CGRectEqualToRect(rect,observedRect)){
         verifiedKey=nil;verifiedFrame=nil;
         ++inputEpoch;

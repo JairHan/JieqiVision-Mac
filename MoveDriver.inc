@@ -2,6 +2,7 @@
 -(void)cancelMove:(NSString*)reason {
     BOOL wasArmed=armedKey!=nil;
     moveHeld=NO;armedKey=nil;verifiedKey=nil;verifiedFrame=nil;postedFen=nil;
+    [self forgetHand];inputBlocker=nil;verifiedBoard.reset();
     ++inputEpoch;
     phoneSerial=nil;phoneFocus=nil;inputRoute=nil;
     [self releasePanic];
@@ -12,7 +13,7 @@
 -(void)holdMove {
     if(!armedKey)return;
     ++inputEpoch;
-    moveHeld=YES;verifiedKey=nil;verifiedFrame=nil;
+    moveHeld=YES;verifiedKey=nil;verifiedFrame=nil;[self forgetHand];
 }
 -(void)changeRound:(NSString*)op options:(NSDictionary*)a reply:(Reply)reply {
     if(!armedKey||![armedKey isEqual:a[@"key"]]||!stream||paused||!mirrorID||mirrorPID<=0){
@@ -25,17 +26,21 @@
     if(![side isEqual:@"red"]&&![side isEqual:@"black"]){reply(nil,@"尚不能确定原窗口下方的颜色");return;}
     NSString *error=[self inputError:inputRoute];
     if(error){reply(nil,error);return;}
-    if([a[@"focus"]boolValue])[self focusSource];
+    if([a[@"focus"]boolValue]&&![self usesWindowEvents])[self focusSource];
     if(suspended||!latest||!engine.running||inputInFlight||CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID))||
-       NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
-        reply(@{@"waiting":@YES},nil);return;
+       [self inputUnavailable]){
+        inputBlocker=@"window";
+        reply(@{@"waiting":@YES,@"reason":[self inputUnavailable]?@"等待原窗口置前":@"等待原窗口恢复"},nil);return;
     }
     // 新局应允许重走相同开局。短暂停顿恢复时仍保留本局已发着法的去重记录。
     ++inputEpoch;
-    if([a[@"newGame"]boolValue])postedFen=nil;
+    const BOOL manualCheck=[a[@"recheckedFen"]isKindOfClass:NSString.class]&&
+        [a[@"recheckedFen"]isEqual:postedFen]&&moveHeld;
+    if([a[@"newGame"]boolValue]||manualCheck){postedFen=nil;[self forgetHand];}
+    inputBlocker=nil;
     mySide=[side isEqual:@"red"]?@"w":@"b";
     // 原局面短暂失焦时保留已绑定的计时与结果，不把同一手重新从零开始算。
-    if([a[@"newGame"]boolValue]||![searchArm isEqual:armedKey]||![searchRole isEqual:@"move"]){
+    if([a[@"newGame"]boolValue]||manualCheck||![searchArm isEqual:armedKey]||![searchRole isEqual:@"move"]){
         lastBest=nil;lastFen=nil;acceptingBest=NO;
     }
     verifiedKey=nil;verifiedFrame=nil;
@@ -45,12 +50,12 @@
 -(void)panic:(NSNotification*)n { [self cancelMove:@"已紧急停止"]; [self stopNext:@"已紧急停止"]; }
 -(void)interrupt:(NSNotification*)n { [self cancelMove:@"屏幕状态改变，自动走棋已关闭"]; [self stopNext:@"屏幕状态改变，续盘已停止"]; }
 -(NSString*)ensureWindow:(CGRect)bounds taps:(ClickPair)pair {
-    if(moveHeld || !armedKey || !stream || paused || !latest || !engine.running)return @"识别已停止";
+    if(moveHeld || !armedKey || !stream || paused || suspended || !latest || !engine.running)return @"等待原窗口恢复";
     NSString *problem=[self inputError:inputRoute];if(problem)return problem;
-    if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID)
-        return @"等待原投屏回到前台";
     if(!CGRectEqualToRect(bounds,visibleBounds(mirrorID,mirrorPID)))
         return @"等待投屏窗口位置稳定";
+    if([self usesWindowEvents])return nil;
+    if([self inputUnavailable])return @"等待原投屏回到前台";
     if(!insideSelectedWindow(pair.source,mirrorID)||!insideSelectedWindow(pair.destination,mirrorID))
         return @"等待投屏棋盘无遮挡";
     if(NSEvent.pressedMouseButtons || (NSEvent.modifierFlags & (NSEventModifierFlagControl|NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift)))
@@ -63,8 +68,8 @@
        CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID))){
         reply(nil,@"请选择一个可见的外部投屏窗口（需 macOS 15.2 或更新）");return;
     }
-    NSString *route=a[@"method"]?:@"mouse";
-    if(![@[@"mouse",@"ax",@"adb"] containsObject:route]){reply(nil,@"不支持的控制方式");return;}
+    NSString *route=a[@"method"]?:@"window";
+    if(![@[@"window",@"mouse",@"ax",@"adb"] containsObject:route]){reply(nil,@"不支持的控制方式");return;}
     if([route isEqual:@"adb"]){[self bindPhone:a reply:reply];return;}
     NSString *problem=[self inputError:route];
     if(problem){reply(nil,problem);return;}
@@ -74,16 +79,17 @@
     NSString *side=a[@"side"];
     if(![side isEqual:@"red"]&&![side isEqual:@"black"]){reply(nil,@"请先选我方颜色");return;}
     if(![self reservePanic]){reply(nil,@"紧急停止快捷键 ⌃⌥. 已被占用，请解除冲突");return;}
-    inputRoute=a[@"method"]?:@"mouse";
+    inputRoute=a[@"method"]?:@"window";
     moveHeld=NO;armedKey=NSUUID.UUID.UUIDString;
     mySide=[side isEqual:@"red"]?@"w":@"b";
     // 仅在开启时让已选窗口所在应用获得一次焦点；之后不抢回用户切走的焦点。
-    [self focusSource];
+    if(![self usesWindowEvents])[self focusSource];
     reply(armedKey,nil);
 }
 -(BOOL)boundToEngine:(NSDictionary*)a {
     if(![self validSearchForPlay:a] || moveHeld || !armedKey || ![a[@"key"] isEqual:armedKey] || !stream || paused || !latest || !engine.running ||
-       ![lastBest isEqual:a[@"move"]] || ![lastFen isEqual:a[@"fen"]] || [lastFen isEqual:postedFen])return NO;
+       ![lastBest isEqual:a[@"move"]] || ![lastFen isEqual:a[@"fen"]] || [lastFen isEqual:postedFen] ||
+       (currentHand&&[currentHand->fen isEqual:lastFen]))return NO;
     NSArray *parts=[lastFen componentsSeparatedByString:@" "];
     return parts.count>=3 && [parts[1] isEqual:mySide];
 }
@@ -91,11 +97,12 @@
     if(!armedKey||![a[@"key"]isEqual:armedKey]||!stream||paused){
         reply(nil,@"原窗口授权已结束");return;
     }
-    if([postedFen isEqual:a[@"fen"]]){
+    if([postedFen isEqual:a[@"fen"]]||(currentHand&&[currentHand->fen isEqual:a[@"fen"]])){
         reply(@{@"sent":@YES},nil);return;
     }
-    if(suspended||!latest||inputInFlight||NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
-        reply(@{@"retry":@YES,@"waiting":@YES,@"reason":@"等待原投屏回到前台"},nil);return;
+    if(suspended||!latest||inputInFlight||[self inputUnavailable]){
+        inputBlocker=@"window";
+        reply(@{@"retry":@YES,@"waiting":@YES,@"block":@"window",@"reason":[self inputUnavailable]?@"等待原投屏回到前台":@"等待原窗口画面恢复"},nil);return;
     }
     if(engineSession&&[searchTask isEqual:a[@"task"]]&&CACurrentMediaTime()<earliestAction){
         reply(@{@"retry":@YES,@"waiting":@YES,@"reason":@"等待本手到达发送时刻"},nil);return;
@@ -105,10 +112,11 @@
     }
     CGRect bounds=visibleBounds(mirrorID,mirrorPID);
     if(CGRectIsEmpty(bounds)){
-        reply(@{@"retry":@YES,@"waiting":@YES,@"reason":@"等待原窗口可见"},nil);return;
+        inputBlocker=@"window";
+        reply(@{@"retry":@YES,@"waiting":@YES,@"block":@"window",@"reason":@"等待原窗口可见"},nil);return;
     }
     int token=version.load(),inputToken=inputEpoch.load();CGRect region=manual;NSInteger reader=skin;
-    verifiedKey=nil;verifiedFrame=nil;
+    verifiedKey=nil;verifiedFrame=nil;verifiedBoard.reset();inputBlocker=nil;
     if([inputRoute isEqual:@"adb"]){[self checkPhone:a bounds:bounds reply:reply];return;}
     // 只使用本次请求发出后、同一共享窗口返回的完整帧。超时和取消均不能回退到预览。
     [self nextWindowFrame:^(CGImageRef img,double captured){
@@ -116,7 +124,7 @@
             reply(@{@"retry":@YES,@"reason":@"正在等待棋盘稳定"},nil);return;
         }
         // 采集队列偶尔被静止刷新占用。此时没有产生点击凭据，可以等下一帧重新核对。
-        if(!img){reply(@{@"retry":@YES,@"reason":@"未取得投屏新画面，请检查窗口共享状态"},nil);return;}
+        if(!img){reply(@{@"retry":@YES,@"block":@"frame",@"reason":@"等待独立新画面"},nil);return;}
         CGImageRef retained=CGImageRetain(img);
         dispatch_async(self->inference,^{
             @autoreleasepool{
@@ -124,16 +132,21 @@
                 try{
                     if(self->detector && token==self->version.load())fresh=scanFrame(*self->detector,retained,region,reader,true);
                 }catch(const std::exception &e){NSLog(@"局面复核失败");}
+                auto board=MoveEvidence::capture(retained,fresh);
                 CGImageRelease(retained);
                 asyncMain(^{
                     if(inputToken!=self->inputEpoch.load()||token!=self->version.load() || ![self boundToEngine:a]){
                         reply(@{@"retry":@YES,@"reason":@"正在等待棋盘稳定"},nil);return;
                     }
+                    if(!CGRectEqualToRect(bounds,visibleBounds(self->mirrorID,self->mirrorPID))){
+                        self->inputBlocker=@"window";
+                        reply(@{@"retry":@YES,@"block":@"window",@"reason":@"等待投屏窗口位置稳定"},nil);return;
+                    }
                     if(!fresh||fresh[@"error"]||CACurrentMediaTime()-captured>.82){
                         reply(@{@"retry":@YES,@"reason":fresh[@"error"]?:@"复核画面已过期，未点击"},nil);return;
                     }
                     self->verifiedKey=NSUUID.UUID.UUIDString;
-                    self->verifiedFrame=fresh;self->verifiedBounds=bounds;self->verifiedTime=captured;
+                    self->verifiedFrame=fresh;self->verifiedBounds=bounds;self->verifiedTime=captured;self->verifiedBoard=board;
                     reply(@{@"ticket":self->verifiedKey,@"frame":fresh},nil);
                 });
             }
@@ -231,35 +244,60 @@
     NSString *problem=[self inputError:inputRoute];
     if(problem){reply(nil,problem);return;}
     NSString *err=[self ensureWindow:rect taps:pair];
-    if(err){reply(@{@"defer":err},nil);return;}
+    if(err){
+        inputBlocker=CGRectEqualToRect(rect,visibleBounds(mirrorID,mirrorPID))?@"points":@"window";
+        blockedPoints=pair;
+        reply(@{@"defer":err,@"block":@"window"},nil);return;
+    }
     // 一次性凭据防止同一着法在 WebView 刷新或引擎重复输出时重发。
+    NSDictionary *startingFrame=verifiedFrame;
     verifiedKey=nil;verifiedFrame=nil;
     NSString *key=armedKey;
     int epoch=version.load(),inputToken=inputEpoch.load();
     BOOL ax=[inputRoute isEqual:@"ax"];
     CGFloat maximum=MIN(rect.size.width,rect.size.height)*.19;
     if(ax&&!canPressSquares(pair,mirrorPID,maximum)){
-        reply(nil,@"该游戏没有可按下的独立棋格，请使用 macOS 鼠标方式");return;
+        reply(nil,@"该游戏没有可按下的独立棋格，请选窗口定向方式");return;
     }
-    if(!(ax?pressSquare(pair.source,mirrorPID,maximum):postClick(pair.source))){
+    if(![self sendBoardPoint:pair.source bounds:rect]){
         reply(@{@"defer":@"未能发送选子点击"},nil);return;
     }
-    // 第一个点发出后绝不返回 defer，后续失焦也不得盲目再点起点或终点。
-    postedFen=lastFen;
+    // 起点发出不等于整手完成。起点由独立凭据锁定，只有终点确实发出后才登记整手防重。
+    QMMoveHand *hand=[QMMoveHand new];
+    hand->token=NSUUID.UUID.UUIDString;
+    hand->fen=lastFen;hand->move=lastBest;hand->task=searchTask;
+    hand->flipped=[a[@"flipped"]boolValue];hand->session=sourceSession;
+    hand->frame=startingFrame;
+    hand->baseline=verifiedBoard;verifiedBoard.reset();
+    hand->started=CACurrentMediaTime();hand->sourceOnly=YES;hand->bounds=rect;
+    currentHand=hand;
+    void (^partial)(NSString*)=^(NSString *reason){
+        reply(@{@"partial":reason,@"hand":hand->token,@"phase":@"source"},nil);
+    };
     NSInteger gap=MAX(140,MIN(550,[a[@"gap"] integerValue]));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,gap*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        if(inputToken!=self->inputEpoch.load()||epoch!=self->version.load()||![self->armedKey isEqual:key] || ![self->lastBest isEqual:a[@"move"]] ||
+        if(self->currentHand!=hand||CACurrentMediaTime()-hand->started>gap/1000.+.45||
+           inputToken!=self->inputEpoch.load()||epoch!=self->version.load()||![self->armedKey isEqual:key] || ![self->lastBest isEqual:a[@"move"]] ||
            ![self->lastFen isEqual:a[@"fen"]]){
-            reply(@{@"partial":@"选子后画面已变，等待实际着法"},nil);return;
+            partial(@"选子后画面变化，核对是否仍选中原棋子");return;
         }
         NSString *error=[self ensureWindow:rect taps:pair];
         if(error){
             NSString *lost=[self inputError:self->inputRoute];
             if(lost)reply(nil,lost);
-            else reply(@{@"partial":@"选子后窗口位置或焦点发生变化，请检查落点"},nil);
+            else {self->inputBlocker=@"window";partial(error);}
             return;
         }
-        if(!(ax?pressSquare(pair.destination,self->mirrorPID,maximum):postClick(pair.destination))){reply(@{@"partial":@"选子已发出，请确认落点"},nil);return;}
-        reply(@YES,nil);
+        if(hand->baseline&&self->lastCapture>hand->started){
+            auto now=MoveEvidence::capture(self->latest,hand->frame);
+            int first=MoveEvidence::squareIndex(hand->move,hand->flipped);
+            int last=MoveEvidence::squareIndex(hand->move,hand->flipped,2);
+            if(MoveEvidence::changedUnderMove(hand->baseline,now,first,last)){
+                partial(@"选子后棋盘变化，等待清晰画面");return;
+            }
+        }
+        if(![self sendBoardPoint:pair.destination bounds:rect]){partial(@"起点已发送，正在核对落点");return;}
+        hand->sourceOnly=NO;hand->consumed=YES;self->postedFen=hand->fen;hand->baseline.reset();hand->frame=nil;
+        reply(@{@"phase":@"pair",@"hand":hand->token},nil);
     });
 }

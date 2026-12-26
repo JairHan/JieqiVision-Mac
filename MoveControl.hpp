@@ -2,20 +2,22 @@
 #import <Carbon/Carbon.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <cmath>
+#include <initializer_list>
 
 // 系统选择器只给一个窗口。PID 和窗口编号必须同时匹配，避免同名窗口串用。
-static CGRect visibleBounds(CGWindowID number, pid_t pid) {
+static CGRect selectedBounds(CGWindowID number, pid_t pid,bool visible) {
     if(!number || pid<=0)return CGRectZero;
     NSArray *items=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,number));
     for(NSDictionary *desc in items){
         if([desc[(__bridge NSString *)kCGWindowNumber] unsignedIntValue]!=number ||
            [desc[(__bridge NSString *)kCGWindowOwnerPID] intValue]!=pid ||
-           ![desc[(__bridge NSString *)kCGWindowIsOnscreen] boolValue])continue;
+           (visible&&![desc[(__bridge NSString *)kCGWindowIsOnscreen] boolValue]))continue;
         CGRect rect=CGRectZero;
         if(CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)desc[(__bridge NSString *)kCGWindowBounds],&rect))return rect;
     }
     return CGRectZero;
 }
+static CGRect visibleBounds(CGWindowID number,pid_t pid){return selectedBounds(number,pid,true);}
 
 static bool insideSelectedWindow(CGPoint p,CGWindowID number) {
     // Quartz 从主屏左上角计量，AppKit 使用主屏左下角。负坐标的副屏同样适用。
@@ -59,7 +61,42 @@ static bool chessCoordinates(NSDictionary *frame,NSArray *fitted,NSString *uci,B
         && CGRectContainsPoint(CGRectInset(rect,2,2),out.destination);
 }
 
-// 通过系统事件投递接口操作前台可见投屏。每个按下与释放成对，避免取消时遗留按键状态。
+// 定向事件同时绑定窗口号和所属进程。屏幕坐标只参与换算，不移动指针，也不激活窗口。
+// NSEvent 转成 CGEvent 时会按主屏高度翻转 y。这里传入相对窗口左上角的逻辑点，
+// 保留窗口内坐标与窗口标识；再设置全局 location 会丢掉 AppKit 的局部命中信息。
+static bool postWindowClick(CGPoint p,CGWindowID window,pid_t owner,CGRect expected) {
+    if(!window||owner<=0||owner==getpid()||!NSThread.isMainThread||
+       !CGRectEqualToRect(visibleBounds(window,owner),expected)||
+       !CGRectContainsPoint(CGRectInset(expected,1,1),p)||!CGPreflightPostEventAccess())return false;
+    NSScreen *main=NSScreen.screens.firstObject;
+    if(!main)return false;
+    NSPoint local=NSMakePoint(p.x-expected.origin.x,NSMaxY(main.frame)-(p.y-expected.origin.y));
+    const double start=NSProcessInfo.processInfo.systemUptime;
+    auto make=[&](bool down)->CGEventRef {
+        NSEvent *event=[NSEvent mouseEventWithType:down?NSEventTypeLeftMouseDown:NSEventTypeLeftMouseUp
+            location:local modifierFlags:0 timestamp:start+(down?0:.042)
+            windowNumber:window context:nil eventNumber:0 clickCount:1 pressure:down?1:0];
+        if(!event.CGEvent || event.windowNumber!=window)return nullptr;
+        CGEventRef copy=CGEventCreateCopy(event.CGEvent);
+        if(copy){
+            CGEventSetFlags(copy,0);
+            CGEventSetIntegerValueField(copy,kCGMouseEventClickState,1);
+        }
+        return copy;
+    };
+    CGEventRef down=make(true),up=make(false);
+    if(!down||!up){if(down)CFRelease(down);if(up)CFRelease(up);return false;}
+    CGEventPostToPid(owner,down);
+    CFRelease(down);
+    // 急停只撤销尚未开始的点。已按下的点必须向同一个窗口松开，防止留下按住状态。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,42*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(!CGRectIsEmpty(selectedBounds(window,owner,false)))CGEventPostToPid(owner,up);
+        CFRelease(up);
+    });
+    return true;
+}
+
+// 只有用户明确选择兼容鼠标时才向全局输入流投递。定向投递失败绝不改走这条路径。
 static bool postClick(CGPoint pt) {
     CGEventRef down=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,pt,kCGMouseButtonLeft);
     CGEventRef up=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseUp,pt,kCGMouseButtonLeft);

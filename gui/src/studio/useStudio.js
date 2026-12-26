@@ -233,6 +233,8 @@ export function useStudio() {
         turn: pos.value.turn,
         side: mySide.value,
         frame: link.ui.latestSeq,
+        geometry: link.ui.geometry,
+        route: link.ui.route,
         ply: s.doc.cursor,
         signal: link.ui.phase,
         mode: link.ui.mode || 'local',

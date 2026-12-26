@@ -172,10 +172,8 @@ export function useLayout(api) {
     const r = link.series.state
     if (r.triggered) return r.reason || '等待下一局'
     if (r.checkingButton) return '复核续盘按钮'
-    if (control.receipt.value)
-      return control.waitingForReceipt.value
-        ? '回读较慢 · 不重复点击'
-        : control.hint.value
+    if (control.receipt.value || control.waitingForChange.value)
+      return control.hint.value
     if (control.held.value) return control.hint.value
     if (control.arming.value) return '核对操作权限'
     if (e.phase === 'booting') return '加载引擎'

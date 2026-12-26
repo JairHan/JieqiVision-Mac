@@ -115,9 +115,12 @@
         <button v-if="needsPermission" @click="action('privacy')">
           打开系统设置
         </button>
+        <button v-if="!windows && waitingForChange" @click="retryNow">
+          重新核对
+        </button>
       </div>
       <div class="panic" v-if="armed">
-        全局急停 <kbd>{{ windows ? 'Ctrl' : '⌃' }}</kbd> <kbd>{{ windows ? 'Alt' : '⌥' }}</kbd> <kbd>.</kbd>　请保持投屏在前台
+        全局急停 <kbd>{{ windows ? 'Ctrl' : '⌃' }}</kbd> <kbd>{{ windows ? 'Alt' : '⌥' }}</kbd> <kbd>.</kbd>　{{ windows ? '请保持投屏在前台' : '窗口定向 · 不移动鼠标' }}
       </div>
     </div>
   </section>
@@ -223,8 +226,14 @@ const {
   off,
   toggle,
   changed,
+  wake,
+  waitingForChange,
+  retryNow,
 } = useWindowPlay({
   native,
+  route: () => windows ? 'mouse' : 'window',
+  macRecovery: !windows,
+  allowLanding: () => !pending && !rejecting && !preview.value && !paused.value,
   game,
   engine,
   mode,
@@ -668,6 +677,7 @@ function update(frame) {
       describe()
       if (!warn.value) analyse()
     }
+    if (!windows && !frame.cached && !warn.value) wake('frame')
     return
   }
   commit(p)
