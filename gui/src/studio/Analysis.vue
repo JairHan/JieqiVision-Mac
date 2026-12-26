@@ -38,6 +38,7 @@ const {
   startAi,
   analysePiece,
   clearAnalysisCache,
+  generationBlock,
 } = inject('studio')
 const ui = link.ui
 const lines = computed(() =>
@@ -388,6 +389,18 @@ function number(n) {
           清空
         </button>
       </div>
+      <div class="row compact spread generate-row">
+        <button
+          class="textlink"
+          :disabled="!!generationBlock"
+          @click="openDialog('generate')"
+        >
+          预生成局面库
+        </button>
+        <span class="muted smalltext">{{
+          generationBlock || '按当前引擎设置批量计算'
+        }}</span>
+      </div>
       <div class="row compact spread">
         <button class="textlink" @click="openDialog('book')">开局库</button>
         <button class="textlink" @click="openDialog('log')">引擎输出</button>
@@ -414,7 +427,11 @@ function number(n) {
 .library-hit .mdi {
   font-size: 15px;
 }
-.library-row {
+.generate-row {
+  flex-wrap: wrap;
+}
+.library-row,
+.generate-row {
   margin-top: 8px;
 }
 </style>

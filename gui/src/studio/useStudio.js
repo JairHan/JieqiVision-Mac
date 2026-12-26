@@ -88,6 +88,7 @@ import {
 import { logicalThreads, numericSettings } from './hardware.js'
 
 import { lessons } from './lessons.js'
+import { cacheOptions, generateAnalysis, maxBatch } from './precompute.js'
 import { useLink } from './useLink.js'
 import { useLab } from './useLab.js'
 import { useSources } from './useSources.js'
@@ -118,6 +119,7 @@ export function useStudio() {
       auto: true,
       analyzeOpponent: false,
       analysisLibrary: false,
+      generateCount: 100,
       reviewMs: 450,
       reveal: 'random',
       hz: 12,
@@ -182,6 +184,7 @@ export function useStudio() {
     analysisMode: '',
     analysisHit: false,
     analysisCount: 0,
+    generation: null,
   })
   const pos = computed(() => stateOf(s.doc))
   const current = computed(() => s.doc.nodes[s.doc.cursor])
@@ -466,6 +469,7 @@ export function useStudio() {
   }
   function stopSearch(reset = true, keepResult = false) {
     clearTimeout(aiTimer)
+    stopGeneration()
     ++job
     resetPrediction()
     lastAnswer = null
@@ -506,6 +510,7 @@ export function useStudio() {
       !s.editing &&
       !s.training &&
       !s.review &&
+      !s.generation?.running &&
       !s.pending &&
       !s.captureReview &&
       (!s.preview || s.preview.detached) &&
@@ -603,6 +608,104 @@ export function useStudio() {
       notify('无法清空本地局面库', true)
     }
   }
+  function stopGeneration() {
+    const task = s.generation
+    if (!task?.running || task.cancel) return
+    task.cancel = true
+    engine.cancel(true)
+  }
+  function windowsPlan(player = false, decision = false) {
+    const settings = {
+      mode: prefs.mode,
+      depth: prefs.depth,
+      ms: prefs.ms,
+      pv: player ? 1 : prefs.pv,
+      role: decision ? 'move' : player ? 'ai' : 'read',
+    }
+    if ((player || decision) && settings.mode === 'infinite')
+      settings.mode = 'time'
+    if (settings.mode === 'depth')
+      settings.finishMs = depthLimitMs(prefs, decision)
+    else if (decision) settings.finishMs = +settings.ms + 1000
+    return settings
+  }
+  const generationBlock = computed(() => {
+    if (link.ui.mode) return '请先停止窗口跟随或退出图片识别'
+    if (
+      s.review ||
+      s.training ||
+      s.editing ||
+      s.autoReplay ||
+      s.preview ||
+      s.ai !== 'off' ||
+      s.playClock.active
+    )
+      return '请先结束对弈、试走或复盘'
+    if (!['time', 'depth'].includes(prefs.mode))
+      return '请先在参数设置中选择限时或固定深度'
+    return ''
+  })
+  async function startGeneration() {
+    const target = Number(prefs.generateCount)
+    if (
+      !windows ||
+      s.modal !== 'generate' ||
+      generationBlock.value ||
+      s.generation?.running ||
+      !Number.isInteger(target) ||
+      target < 1 ||
+      target > maxBatch
+    )
+      return
+    const root = s.form.current ? pos.value : initial(variant.value)
+    const { id, multi } = model.value
+    const options = cacheOptions(prefs, id, windowsPlan())
+    if (!multi) options.pv = 1
+    stopSearch()
+    prefs.analysisLibrary = true
+    const task = reactive({
+      target,
+      done: 0,
+      skipped: 0,
+      failed: 0,
+      running: true,
+      cancel: false,
+      message: '',
+    })
+    s.generation = task
+    const cancelled = () =>
+      task.cancel ||
+      disposed ||
+      s.generation !== task ||
+      s.modal !== 'generate' ||
+      model.value.id !== id
+    try {
+      await generateAnalysis({
+        root,
+        model: id,
+        options,
+        task,
+        cancelled,
+        read: readAnalysis,
+        store: storeAnalysis,
+        search: engine.search,
+      })
+      task.message = cancelled()
+        ? '已停止，已生成的局面已保留'
+        : task.done === target
+          ? '生成完成'
+          : '已遍历可用局面，请尝试标准开局'
+    } catch (err) {
+      task.message =
+        err.name === 'QuotaExceededError'
+          ? '本地存储空间不足'
+          : '生成中断：' + (err.message || '请检查本地存储和引擎')
+    } finally {
+      if (!cancelled()) engine.cancel(true)
+      task.running = false
+      await refreshAnalysisCount()
+    }
+  }
   async function runSearch(
     force = false,
     extra = {},
@@ -669,13 +772,7 @@ export function useStudio() {
       }
     }
     const settings = windows
-      ? {
-          mode: prefs.mode,
-          depth: prefs.depth,
-          ms: prefs.ms,
-          pv: player ? 1 : prefs.pv,
-          role: decision ? 'move' : player ? 'ai' : 'read',
-        }
+      ? windowsPlan(player, decision)
       : decision
         ? decisionPlan(p, prefs, s.roundPlan || link.ui.profileClock)
         : player
@@ -684,11 +781,6 @@ export function useStudio() {
               s.playClock.active ? s.playClock[p.turn] * 1000 : Infinity,
             )
           : readPlan(prefs)
-    if (windows && (player || decision) && settings.mode === 'infinite')
-      settings.mode = 'time'
-    if (windows && settings.mode === 'depth')
-      settings.finishMs = depthLimitMs(prefs, decision)
-    else if (windows && decision) settings.finishMs = +settings.ms + 1000
     if (windows && player && s.playClock.active)
       settings.ms = Math.min(
         settings.ms,
@@ -719,14 +811,7 @@ export function useStudio() {
     const modelId = model.value.id
     const cacheKey =
       cacheable && prefs.analysisLibrary
-        ? analysisKey(p, modelId, {
-            ...settings,
-            resources: [
-              prefs.threads,
-              prefs.hash,
-              prefs.tuning?.[modelId] || {},
-            ],
-          })
+        ? analysisKey(p, modelId, cacheOptions(prefs, modelId, settings))
         : ''
     s.analysisHit = false
     if (cacheKey && !recompute) {
@@ -1825,6 +1910,7 @@ export function useStudio() {
     s.selected = -1
   }
   function closeDialog() {
+    if (s.modal === 'generate') stopGeneration()
     if (s.modal === 'series') return link.series.close(false)
     if (s.modal === 'league') lab.pause()
     const was = s.modal
@@ -1846,6 +1932,11 @@ export function useStudio() {
     if (was === 'pool' && !link.ui.mode && !s.editing) refresh()
   }
   function openDialog(name, initialTab = 'settings') {
+    if (name === 'generate') {
+      if (generationBlock.value) return notify(generationBlock.value)
+      s.form = { current: false }
+      if (!s.generation?.running) s.generation = null
+    }
     s.initialTab = initialTab
     s.showTools = false
     if (s.training && name !== 'help') return notify('请先返回复盘')
@@ -2452,6 +2543,7 @@ export function useStudio() {
   onUnmounted(() => {
     disposed = true
     clearTimeout(toastTimer)
+    stopGeneration()
     clearTimeout(saveTimer)
     clearInterval(clockTimer)
     clearTimeout(aiTimer)
@@ -2556,6 +2648,9 @@ export function useStudio() {
     changeBranch,
     bookAction,
     clearAnalysisCache,
+    generationBlock,
+    startGeneration,
+    stopGeneration,
     legacy,
     compact,
     exercise,
