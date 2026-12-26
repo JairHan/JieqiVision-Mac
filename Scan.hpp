@@ -1,5 +1,6 @@
 #include "Vision.hpp"
 #include "JJReader.hpp"
+#include "TrayReader.hpp"
 #include "VisibleBoard.hpp"
 
 // 自动定位后只重采样棋盘，避免将计时器、被吃棋子和按钮当成盘内棋子。
@@ -76,7 +77,7 @@ static NSDictionary *scanFrame(Detector &det,CGImageRef img,CGRect manual,NSInte
                 CGImageRelease(strip);
                 NSMutableArray *tray=[NSMutableArray array];
                 for(int count:counts)[tray addObject:@(count)];
-                frame[@"tray"]=tray;
+                frame[@"trayCounts"]=tray;
             }
         }
     }
@@ -85,6 +86,17 @@ static NSDictionary *scanFrame(Detector &det,CGImageRef img,CGRect manual,NSInte
         NSDictionary *generic=@{@"boxes":det.classify(crop,boxes,rough,grid),@"outline":rough};
         if(standard)frame[@"alternate"]=generic;
         else [frame addEntriesFromDictionary:generic];
+    }
+    // 只有 JJ 棋背确实出现时才读两条已吃区，外部所有其它图像内容不进入样本或消息。
+    if(standard){
+        for(NSArray *a in jj[@"squares"]){
+            int glyph=[a[0]intValue];
+            if((glyph==7||glyph==15)&&[a[1]intValue]>680){
+                NSDictionary *tray=Tray::read(img,jj[@"fit"],rect.origin.x,rect.origin.y);
+                if(tray)frame[@"tray"]=tray;
+                break;
+            }
+        }
     }
     CGImageRelease(crop);
     return frame;

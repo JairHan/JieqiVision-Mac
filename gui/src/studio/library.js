@@ -109,6 +109,11 @@ export async function listGames() {
       date: g.date,
       count: g.nodes.length - 1,
       result: g.result,
+      meta: g.meta || {},
+      positions: [
+        ...new Set(g.nodes.map((n) => n.fen.split(' ').slice(0, 4).join(' '))),
+      ],
+      bookmarks: g.nodes.filter((n) => n.bookmark).length,
       red: g.players.red,
       black: g.players.black,
       star: !!g.star,

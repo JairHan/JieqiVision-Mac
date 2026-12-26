@@ -1,5 +1,6 @@
 <script setup>
-import { ref, inject, computed } from 'vue'
+import { ref, inject, computed, watch, onMounted, onUnmounted } from 'vue'
+import { windows } from '../native'
 import {
   roleAt,
   side,
@@ -25,16 +26,89 @@ const {
   e,
   skippedOpponent,
   handleSquare,
+  editIssues,
   move,
   pushArrow,
+  inspectSquare,
+  copyFen,
 } = inject('studio')
+const localMenu = ref(null),
+  cursor = ref(-1)
+const canStudy = computed(
+  () =>
+    !link.ui.mode &&
+    !s.training &&
+    !s.preview &&
+    !s.editing &&
+    !s.review &&
+    s.ai === 'off' &&
+    !s.autoReplay &&
+    !s.compact,
+)
+function closeMenu() {
+  localMenu.value = null
+}
+function openMenu(e, i) {
+  if (i < 0 || s.compact || s.training || s.editing || s.preview) return
+  localMenu.value = {
+    i,
+    x: Math.max(5, Math.min(window.innerWidth - 208, e.clientX)),
+    y: Math.max(5, Math.min(window.innerHeight - 270, e.clientY)),
+  }
+}
+function handleKey(ev) {
+  if (windows || !prefs.keyboard || s.compact || s.modal || s.pending) return
+  const key = ev.key
+  if (key === 'Escape') {
+    cursor.value = -1
+    closeMenu()
+    return
+  }
+  if (
+    !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' '].includes(
+      key,
+    )
+  )
+    return
+  ev.preventDefault()
+  ev.stopPropagation()
+  const square = cursor.value >= 0 ? cursor.value : atView(76, s.flipped)
+  if (key === 'Enter' || key === ' ') {
+    if (!ev.repeat) handleSquare(square)
+    return
+  }
+  const v = atView(square, s.flipped)
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -9, ArrowDown: 9 }[key]
+  if ((step === -1 && v % 9 === 0) || (step === 1 && v % 9 === 8)) return
+  if (v + step >= 0 && v + step < 90) cursor.value = atView(v + step, s.flipped)
+}
+function action(name) {
+  const i = localMenu.value.i
+  closeMenu()
+  if (name === 'copy') copyFen()
+  else if (name === 'mark') pushArrow(i, i)
+  else if (name === 'flip') s.flipped = !s.flipped
+  else inspectSquare(i, name)
+}
+function outside(ev) {
+  if (!ev.target.closest?.('.board-menu')) closeMenu()
+}
+onMounted(() => document.addEventListener('pointerdown', outside))
+onUnmounted(() => document.removeEventListener('pointerdown', outside))
+watch(() => [current.value.fen, s.modal, link.ui.session], closeMenu)
 const board = ref(),
   drag = ref(null),
   hover = ref(-1)
 const x = (i) => 76 + col(atView(i, s.flipped)) * 100
 const y = (i) => 76 + row(atView(i, s.flipped)) * 100
 const arrowColor = computed(() =>
-  prefs.surface === 'jade' ? '#79f6ca' : '#038368',
+  prefs.arrowTone === 'blue'
+    ? '#195da4'
+    : prefs.arrowTone === 'violet'
+      ? '#8b40ac'
+      : prefs.surface === 'jade'
+        ? '#79f6ca'
+        : '#00735c',
 )
 const files = [0, 1, 2, 3, 4, 5, 6, 7, 8]
 const ranks = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
@@ -97,6 +171,17 @@ const arrows = computed(() => {
   }
 
   if (
+    prefs.replyArrow &&
+    prefs.arrows &&
+    s.ponder.active &&
+    !prefs.blind &&
+    s.ponder.move &&
+    legal(pos.value, ...parseMove(s.ponder.move))
+  ) {
+    all.push({ a: parseMove(s.ponder.move), t: 'reply' })
+    return all
+  }
+  if (
     prefs.arrows &&
     !prefs.blind &&
     !skippedOpponent.value &&
@@ -108,7 +193,12 @@ const arrows = computed(() => {
         !link.ui.pending &&
         link.ui.phase !== 'lost'))
   ) {
-    const list = e.fen === current.value.fen ? e.pv : []
+    const list =
+      e.fen === current.value.fen && e.role !== 'forecast'
+        ? e.pv.length
+          ? e.pv
+          : e.live
+        : []
     const uci =
       e.fen === current.value.fen
         ? e.best || list[0]?.pv[0]
@@ -122,7 +212,11 @@ const arrows = computed(() => {
         !hidden(pos.value.cells[parseMove(uci)[0]])
       )
         all.push({ a: parseMove(list[0].pv[1]), t: 'reply' })
-      all.push({ a: parseMove(uci), t: 'go' })
+      const n = Math.min(prefs.candidateArrows || 1, list.length)
+      for (let i = n - 1; i > 0; i--)
+        if (legal(pos.value, ...parseMove(list[i].pv[0])))
+          all.push({ a: parseMove(list[i].pv[0]), t: 'alt', n: i + 1 })
+      all.push({ a: parseMove(uci), t: 'go', n: n > 1 ? 1 : 0 })
     }
   }
   if (drag.value?.mark && hover.value >= 0)
@@ -151,7 +245,8 @@ function up(e) {
     j = locate(e)
   drag.value = null
   if (j < 0) return
-  if (mark) pushArrow(i, j)
+  if (mark && i === j && e.button === 2 && !windows) openMenu(e, i)
+  else if (mark) pushArrow(i, j)
   else if (i === j || s.editing) handleSquare(j)
   else if (side(p.value.cells[i]) === p.value.turn) {
     s.selected = i
@@ -188,11 +283,13 @@ function teamText(c, i) {
   )
 }
 const discs = computed(() =>
-  prefs.surface === 'jade'
-    ? 'porcelain'
-    : prefs.surface === 'paper'
-      ? 'paper'
-      : 'wood',
+  prefs.pieceType && prefs.pieceType !== 'classic'
+    ? prefs.pieceType
+    : prefs.surface === 'jade'
+      ? 'porcelain'
+      : prefs.surface === 'paper'
+        ? 'paper'
+        : 'wood',
 )
 </script>
 <template>
@@ -203,6 +300,10 @@ const discs = computed(() =>
     xmlns="http://www.w3.org/2000/svg"
     aria-label="棋盘，单击或拖动走子，右键拖动标记"
     role="application"
+    :tabindex="windows || !prefs.keyboard || s.compact ? -1 : 0"
+    @keydown="handleKey"
+    @focus="cursor = atView(76, s.flipped)"
+    @blur="cursor = -1"
     @contextmenu.prevent
     @pointerdown.prevent="down"
     @pointermove="hover = locate($event)"
@@ -273,7 +374,7 @@ const discs = computed(() =>
         />
       </g>
       <marker
-        v-for="k in ['go', 'reply', 'note']"
+        v-for="k in ['go', 'reply', 'note', 'alt']"
         :key="k"
         :id="'arr-' + k"
         markerUnits="userSpaceOnUse"
@@ -359,17 +460,34 @@ const discs = computed(() =>
         font-weight="500"
         opacity=".9"
       >
+        <g v-if="prefs.coordinates === 'iccs'">
+          <text v-for="i in ranks" :key="i" x="16" :y="82 + 100 * i">
+            {{ s.flipped ? i : 9 - i }}
+          </text>
+        </g>
         <g v-for="i in files" :key="'no' + i">
           <text :x="76 + 100 * i" y="24">
-            {{ s.flipped ? digits[i + 1] : i + 1 }}
+            {{
+              prefs.coordinates === 'iccs'
+                ? String.fromCharCode(97 + (s.flipped ? 8 - i : i))
+                : s.flipped
+                  ? digits[i + 1]
+                  : i + 1
+            }}
           </text>
           <text :x="76 + 100 * i" y="1045">
-            {{ s.flipped ? 9 - i : digits[9 - i] }}
+            {{
+              prefs.coordinates === 'iccs'
+                ? String.fromCharCode(97 + (s.flipped ? 8 - i : i))
+                : s.flipped
+                  ? 9 - i
+                  : digits[9 - i]
+            }}
           </text>
         </g>
       </g>
     </g>
-    <g v-if="last.length && last[0] >= 0">
+    <g v-if="prefs.lastHint !== false && last.length && last[0] >= 0">
       <circle
         :cx="x(last[0])"
         :cy="y(last[0])"
@@ -456,6 +574,19 @@ const discs = computed(() =>
       />
       <title>{{ teamText(c, i) }}</title>
     </g>
+    <g v-if="s.editing">
+      <circle
+        v-for="i in editIssues"
+        :key="'error' + i"
+        :cx="x(i)"
+        :cy="y(i)"
+        r="48"
+        fill="none"
+        stroke="#d33419"
+        stroke-width="6"
+        stroke-dasharray="13 7"
+      />
+    </g>
     <g
       v-if="s.selected >= 0 && prefs.guide"
       fill="#028566"
@@ -474,9 +605,9 @@ const discs = computed(() =>
       />
     </g>
     <g
-      v-for="({ a, t }, id) in arrows"
+      v-for="({ a, t, n }, id) in arrows"
       :key="'arr' + id"
-      :opacity="t === 'go' ? 0.91 : 0.78"
+      :opacity="t === 'go' ? 0.91 : t === 'alt' ? 0.65 : 0.82"
       fill="none"
       :stroke="t === 'go' ? arrowColor : t === 'reply' ? '#5a69c3' : '#227bbe'"
       stroke-linecap="round"
@@ -495,10 +626,92 @@ const discs = computed(() =>
         :stroke-dasharray="t === 'reply' ? '16 11' : ''"
         :marker-end="'url(#arr-' + t + ')'"
       />
+      <g
+        v-if="n"
+        :transform="
+          'translate(' +
+          (x(a[0]) * 0.29 + x(a[1]) * 0.71) +
+          ' ' +
+          (y(a[0]) * 0.29 + y(a[1]) * 0.71) +
+          ')'
+        "
+      >
+        <circle
+          r="16"
+          :fill="t === 'go' ? arrowColor : '#2262a2'"
+          stroke="#fff"
+          stroke-width="2"
+        />
+        <text
+          y="7"
+          fill="#fff"
+          stroke="none"
+          text-anchor="middle"
+          font-size="21"
+          font-weight="700"
+        >
+          {{ n }}
+        </text>
+      </g>
     </g>
+    <rect
+      v-if="cursor >= 0 && prefs.keyboard"
+      :x="x(cursor) - 46"
+      :y="y(cursor) - 46"
+      width="92"
+      height="92"
+      rx="11"
+      stroke="#1165c4"
+      stroke-width="6"
+      fill="none"
+      stroke-dasharray="13 6"
+    />
   </svg>
+  <section
+    v-if="localMenu"
+    class="menu board-menu"
+    :style="{ left: localMenu.x + 'px', top: localMenu.y + 'px' }"
+    @keydown.esc="closeMenu"
+  >
+    <span class="muted smalltext"
+      >{{ coord(localMenu.i) }} ·
+      {{
+        p.cells[localMenu.i] === '.'
+          ? '空位'
+          : teamText(p.cells[localMenu.i], localMenu.i)
+      }}</span
+    >
+    <button @click="action('mark')">标记或取消此点</button>
+    <button
+      @click="action('from')"
+      :disabled="!canStudy || side(p.cells[localMenu.i]) !== p.turn"
+    >
+      只算此子
+    </button>
+    <button @click="action('to')" :disabled="!canStudy">
+      只算落到这里的着法
+    </button>
+    <button @click="action('exclude')" :disabled="!canStudy">排除此落点</button>
+    <hr />
+    <button @click="action('copy')">复制当前局面</button
+    ><button @click="action('flip')">翻转棋盘</button>
+  </section>
 </template>
 <style scoped>
+.studio .board-menu {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  z-index: 100;
+  min-width: 190px;
+}
+.board-menu > span {
+  display: block;
+  margin: 3px 9px;
+}
+.study-board:focus-visible {
+  outline: none;
+}
 .study-board {
   width: 100%;
   height: auto;

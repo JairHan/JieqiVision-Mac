@@ -1,4 +1,4 @@
-import { MAX_DEPTH } from './hardware.js'
+import { MAX_DEPTH, MAX_PV } from './hardware.js'
 import { legal, parseMove, toFen } from './position.js'
 
 const CACHE_VERSION = 'v1'
@@ -15,14 +15,19 @@ export function analysisKey(p, model, options = {}) {
     .slice(0, 4)
     .join(' ')
   const ms = Math.max(100, Math.min(120000, Math.floor(+options.ms || 900)))
-  const depth = Math.max(1, Math.min(MAX_DEPTH, Math.floor(+options.depth || 16)))
+  const depth = Math.max(
+    1,
+    Math.min(MAX_DEPTH, Math.floor(+options.depth || 16)),
+  )
   const limit =
     options.mode === 'depth'
       ? 'depth' + depth + '@' + (options.finishMs || 0)
       : options.mode === 'infinite'
         ? 'infinite'
         : 't' + ms
-  return [CACHE_VERSION, model, p.variant, limit, fen].join('|')
+  // 资源和引擎调参属于同一次分析的条件。用户调整后不能直接返回上次设置的结果。
+  const resources = options.resources ? JSON.stringify(options.resources) : ''
+  return [CACHE_VERSION, model, p.variant, limit, resources, fen].join('|')
 }
 
 export function makeAnalysisEntry({ key, model, variant, answer }) {
@@ -30,8 +35,12 @@ export function makeAnalysisEntry({ key, model, variant, answer }) {
     return null
   const pv = answer.pv
     .filter((entry) => entry && Array.isArray(entry.pv) && entry.pv.length)
-    .slice(0, 5)
-    .map((entry, i) => ({ ...entry, rank: entry.rank || i + 1, pv: [...entry.pv] }))
+    .slice(0, MAX_PV)
+    .map((entry, i) => ({
+      ...entry,
+      rank: entry.rank || i + 1,
+      pv: [...entry.pv],
+    }))
   if (!pv.length || pv[0].pv[0] !== answer.move) return null
   return { key, model, variant, move: answer.move, pv, savedAt: Date.now() }
 }
@@ -39,10 +48,29 @@ export function makeAnalysisEntry({ key, model, variant, answer }) {
 export function usableAnalysis(entry, { key, model, p, pv = 1 }) {
   if (!entry || entry.key !== key || entry.model !== model) return null
   if (entry.variant !== p.variant || !Array.isArray(entry.pv)) return null
-  if (!entry.move || entry.pv.length < pv || entry.pv[0]?.pv?.[0] !== entry.move)
+  if (
+    !entry.move ||
+    entry.pv.length < pv ||
+    entry.pv[0]?.pv?.[0] !== entry.move
+  )
     return null
   try {
-    if (!legal(p, ...parseMove(entry.move))) return null
+    // 离线数据可能来自旧版本或上次中断写入。任一路候选不完整都回到正常搜索。
+    const seen = new Set()
+    for (const line of entry.pv.slice(0, pv)) {
+      if (
+        !Array.isArray(line?.pv) ||
+        !line.pv.length ||
+        line.pv.some(
+          (move) => typeof move !== 'string' || !/^[a-i]\d[a-i]\d$/.test(move),
+        ) ||
+        !Number.isFinite(line.cp) ||
+        !legal(p, ...parseMove(line.pv[0])) ||
+        seen.has(line.pv[0])
+      )
+        return null
+      seen.add(line.pv[0])
+    }
   } catch {
     return null
   }

@@ -7,6 +7,7 @@ const empty = () => Array(glyphs.length).fill(0)
 
 export class CaptureTray {
   reset() {
+    this.enemy = null
     this.previous = null
     this.pending = []
     this.sample = null

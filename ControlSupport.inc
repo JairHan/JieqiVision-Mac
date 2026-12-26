@@ -2,10 +2,16 @@
 -(BOOL)reservePanic {
     if(panicKey)return YES;
     EventHotKeyID hid={panicID,1};
-    return panicHandler && RegisterEventHotKey(kVK_ANSI_Period,controlKey|optionKey,hid,GetApplicationEventTarget(),0,&panicKey)==noErr;
+    BOOL ok=panicHandler && RegisterEventHotKey(kVK_ANSI_Period,controlKey|optionKey,hid,GetApplicationEventTarget(),0,&panicKey)==noErr;
+    // 用户启用自动操作期间维持回读和急停响应，不禁止系统按用户设置休眠。
+    if(ok&&!playingActivity)playingActivity=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"核对本手回执及续盘状态"];
+    return ok;
 }
 -(void)releasePanic {
-    if(!armedKey&&!continueKey&&panicKey){ UnregisterEventHotKey(panicKey);panicKey=NULL; }
+    if(!armedKey&&!continueKey&&panicKey){ UnregisterEventHotKey(panicKey);panicKey=NULL;
+        if(playingActivity)[NSProcessInfo.processInfo endActivity:playingActivity];
+        playingActivity=nil;
+    }
 }
 -(void)focusSource {
     NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:mirrorPID];
@@ -14,12 +20,24 @@
         [app activateWithOptions:0];
     }
 }
+// 只有兼容鼠标和控件按下依赖前台。窗口定向事件由系统按选定的进程与窗口号分派。
+-(BOOL)usesWindowEvents {
+    return [inputRoute isEqual:@"window"];
+}
+-(BOOL)inputUnavailable {
+    return ![self usesWindowEvents]&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID;
+}
+-(BOOL)sendBoardPoint:(CGPoint)pt bounds:(CGRect)rect {
+    if([self usesWindowEvents])return postWindowClick(pt,mirrorID,mirrorPID,rect);
+    if([inputRoute isEqual:@"ax"])return pressSquare(pt,mirrorPID,MIN(rect.size.width,rect.size.height)*.19);
+    return [inputRoute isEqual:@"mouse"]&&postClick(pt);
+}
 -(NSString *)inputError:(NSString *)route {
     if([route isEqual:@"adb"])return nil;
     if([route isEqual:@"ax"]){
         if(!AXIsProcessTrusted())return @"此版本尚未获得辅助功能授权，请点「权限检测」";
     }else if(!CGPreflightPostEventAccess()){
-        return AXIsProcessTrusted()?@"辅助功能已开，当前进程尚未取得鼠标权限。请按 ⌘Q 退出棋眸并重新打开":@"辅助功能授权尚未对当前程序生效，请点「权限检测」";
+        return AXIsProcessTrusted()?@"辅助功能已开，当前进程尚未取得事件投递权限。请按 ⌘Q 退出棋眸并重新打开":@"辅助功能授权尚未对当前程序生效，请点「权限检测」";
     }
     return nil;
 }

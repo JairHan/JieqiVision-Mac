@@ -258,7 +258,8 @@ function number(n) {
         /><span></span>分析对手</label
       >
       <button class="quiet" @click="openDialog('settings')">
-        {{ limit }} · {{ e.model === 'eleeye' ? 1 : prefs.threads }} 线程<i
+        {{ limit }} ·
+        {{ e.threads || (e.model === 'eleeye' ? 1 : prefs.threads) }} 线程<i
           aria-hidden="true"
           class="mdi mdi-tune-variant"
         ></i>
@@ -277,7 +278,9 @@ function number(n) {
         <h3>候选着法</h3>
         <div class="seg tiny">
           <button
-            v-for="n in selectedModel(variant, prefs).multi ? [1, 3, 5] : [1]"
+            v-for="n in selectedModel(variant, prefs).multi
+              ? [1, 3, ![1, 3, 5].includes(prefs.pv) ? prefs.pv : 5]
+              : [1]"
             :class="{ on: prefs.pv === n }"
             :key="n"
             @click="setRange(n)"

@@ -1,5 +1,6 @@
 import { reactive, watch, onMounted, onUnmounted } from 'vue'
 import { loadValue, saveValue } from './library.js'
+import { clampInteger } from './hardware.js'
 
 // 方案可保留，执行授权只对本次已选窗口生效。换窗、暂停、换棋种和紧急停止都取消队列。
 export function useSeries({
@@ -57,6 +58,10 @@ export function useSeries({
     nextSide: 'auto',
   })
   const copy = (v) => JSON.parse(JSON.stringify(v))
+  function timing(plan, fallback = blank()) {
+    plan.delay = clampInteger(plan.delay, 350, 3000, fallback.delay)
+    plan.limit = clampInteger(plan.limit, 0, 50, fallback.limit)
+  }
   function stop(reason = '', alsoNative = true) {
     const had = state.armed || state.arming
     epoch++
@@ -83,6 +88,7 @@ export function useSeries({
         : null
     // 旧版默认只检查将死画面。升级后用已录制的按钮处理认输、超时、和棋等情况，
     // 保留 2.1.2 起用户明确选择的次数、位置、顺序和先手设置。
+    if (state.plan) timing(state.plan)
     if (state.plan && state.plan.policy !== 3) {
       if (state.plan.policy !== 2) {
         if (!state.plan.resume) state.plan.nextSide = 'auto'
@@ -158,13 +164,17 @@ export function useSeries({
   }
   async function setup() {
     if (ui.mode !== 'live') return
+    if (state.armed || state.arming)
+      return notify('编辑目标前请先关闭自动续盘，自动走棋可以保持开启')
+    if (control.posting() || control.expectedMove?.())
+      return notify('请等待刚才的一手回读后再录制续盘按钮')
     stop()
     state.draft = copy(state.plan || blank())
     state.shot = null
     state.testing = []
     s.modal = 'series'
     try {
-      await pauseForDialog()
+      await pauseForDialog('series')
       await refreshShot()
     } catch {
       notify('窗口未就绪，请重新选择', true)
@@ -264,6 +274,7 @@ export function useSeries({
     if (save) {
       if (loadedSlot !== slot())
         return notify('当前连线已变化，请重新截图', true)
+      timing(state.draft, state.plan || blank())
       if (!saveValue(slot(), state.draft))
         return notify('空间不足，方案没有保存', true)
       state.plan = state.draft.steps.length ? copy(state.draft) : null
@@ -296,7 +307,8 @@ export function useSeries({
       const reply = await native('seriesArm', {
         ...copy(state.plan),
         session: ui.session,
-        method: phone ? 'adb' : 'mouse',
+        // 只有明确选择兼容鼠标时才发送系统级点击。控件和手机投屏的续盘默认也绑定原窗口。
+        method: phone ? 'adb' : ui.route === 'mouse' ? 'mouse' : 'window',
         serial: phone ? ui.device : '',
       })
       if (!reply || request !== epoch) {
@@ -424,7 +436,10 @@ export function useSeries({
       tag = roundTag
     polling = true
     try {
-      const res = await native('seriesCheck', { key: old, session: ui.session })
+      const res = await native('seriesCheck', {
+        key: old,
+        session: ui.session,
+      })
       if (old !== key || tag !== roundTag || !state.armed) return
       if (res.state === 'idle') return
       state.checkingButton = res.state === 'confirming'
@@ -492,18 +507,7 @@ export function useSeries({
       if (ui.route !== 'adb') check()
     },
   )
-  watch(
-    () => s.modal,
-    (modal) => {
-      // 查阅日志或帮助时由 poll 暂停操作。关闭后仍在原窗口，不需要重新开启。
-      if (
-        modal &&
-        !['help', 'log', 'fen'].includes(modal) &&
-        (state.armed || state.arming)
-      )
-        stop('打开设置或编辑界面，已停止续盘')
-    },
-  )
+  // 对话框期间不触发目标。只有实际更换来源、改变权限或明确停止才解除本次续盘意图。
   watch(
     () => ui.paused,
     (v) => {

@@ -65,7 +65,7 @@ inline NSString *command(const Profile *p,NSString *text){
         if([text isEqual:@"ucinewgame"])return @"setoption newgame";
         if([text hasPrefix:@"setoption name Hash value "]){
             NSInteger mb=[[[text componentsSeparatedByString:@" "] lastObject] integerValue];
-            return [NSString stringWithFormat:@"setoption hashsize %ld",long(MAX(16,MIN(512,mb)))];
+            return [NSString stringWithFormat:@"setoption hashsize %ld",long(MAX(16,MIN(1024,mb)))];
         }
         if([text hasPrefix:@"setoption "])return @"";
         if([text hasPrefix:@"go movetime "]){

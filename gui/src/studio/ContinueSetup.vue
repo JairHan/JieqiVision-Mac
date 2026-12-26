@@ -1,4 +1,5 @@
 <script setup>
+import NumberField from './NumberField.vue'
 import { computed, ref, inject } from 'vue'
 const { link } = inject('studio')
 const series = link.series
@@ -238,24 +239,28 @@ function move(i, d) {
               无需等到将死。连续两帧匹配后才点击。只录制结算时独有的「再来一局」等按钮，避免常驻控件。
             </p>
             <label class="field"
-              >点击间隔<select v-model.number="draft.delay">
-                <option
-                  v-for="n of [500, 900, 1400, 2000, 3000]"
-                  :value="n"
-                  :key="n"
-                >
-                  {{ n / 1000 }} 秒
-                </option>
-              </select></label
-            >
+              >点击间隔
+              <NumberField
+                v-model="draft.delay"
+                label="点击间隔"
+                :min="350"
+                :max="3000"
+                unit="ms"
+              />
+            </label>
             <label class="field"
-              >续盘次数<select v-model.number="draft.limit">
-                <option :value="0">持续 · 手动关闭</option>
-                <option v-for="n of [1, 3, 5, 10, 20, 50]" :value="n" :key="n">
-                  {{ n }} 次
-                </option>
-              </select></label
-            >
+              >续盘次数
+              <NumberField
+                v-model="draft.limit"
+                label="续盘次数"
+                :min="0"
+                :max="50"
+                unit="次"
+              />
+            </label>
+            <p class="smalltext muted">
+              次数填 0 时持续续盘，直到手动关闭或结束共享。
+            </p>
             <label class="field"
               >新残局先手<select v-model="draft.nextSide">
                 <option value="auto">等实盘或手动确认</option>
@@ -269,7 +274,7 @@ function move(i, d) {
             </p>
           </div>
           <p class="muted smalltext">
-            每个目标每轮只点一次，仅操作前台选定的窗口。请仅设置免费练习中的续盘按钮，不要选支付、购买或确认消费区域。只保存局部模板，开关每次连线默认关闭。
+            每个目标每轮只点一次，默认定向投递给已选窗口。请仅设置免费练习中的续盘按钮，不要选支付、购买或确认消费区域。只保存局部模板，开关每次连线默认关闭。
           </p>
         </div>
       </div>

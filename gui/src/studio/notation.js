@@ -1,3 +1,4 @@
+import { metadataOf, safeScore } from './records.js'
 import {
   initial,
   readFen,
@@ -224,10 +225,22 @@ export function prune(doc, id) {
     n.children = n.children.filter((c) => index.has(c)).map((c) => index.get(c))
   }
   doc.cursor = index.get(doc.cursor) ?? index.get(parent)
+  delete doc.evaluations
   doc.nodes = kept
 }
 export function grade(parent, node) {
-  if (!parent?.score || !node?.score || node.pair || !node.move) return null
+  // 翻子、暗吃和识别纠正会改变已知信息，分差不能简单归咎于走子质量。
+  if (
+    !parent?.score ||
+    !node?.score ||
+    node.pair ||
+    !node.move ||
+    node.reveal ||
+    node.capture ||
+    ['x', 'X'].includes(node.taken) ||
+    ['repair', 'edit', 'gap'].includes(node.source)
+  )
+    return null
   const red = parent.fen.split(' ')[1] === 'w'
   if (
     parent.score.model &&
@@ -286,6 +299,9 @@ export function pgn(doc, format = 'ICCS') {
   const meta = {
     Event: doc.title,
     Date: new Date(doc.date).toISOString().slice(0, 10).replaceAll('-', '.'),
+    ...(doc.meta?.site ? { Site: doc.meta.site } : {}),
+    ...(doc.meta?.round ? { Round: doc.meta.round } : {}),
+    ...(doc.meta?.clock ? { TimeControl: doc.meta.clock } : {}),
     Red: doc.players.red,
     Black: doc.players.black,
     Game: doc.variant === 'jieqi' ? 'Jieqi' : 'Chinese Chess',
@@ -396,6 +412,11 @@ function checked(p) {
   return p
 }
 function metadata(doc, meta) {
+  doc.meta = metadataOf({
+    site: meta.site || meta.Site,
+    round: meta.round || meta.Round,
+    clock: meta.TimeControl,
+  })
   doc.title = String(meta.event || meta.Event || doc.title).slice(0, 128)
   doc.players = {
     red: String(meta.white || meta.Red || meta.White || '红方').slice(0, 60),
@@ -488,6 +509,18 @@ export function readDocument(data) {
       data.date < 8640000000000000
     )
       doc.date = data.date
+    doc.meta = metadataOf(data.meta)
+    if (Array.isArray(data.evaluations))
+      doc.evaluations = data.evaluations
+        .filter((x) => x && Array.isArray(x.scores))
+        .slice(0, 6)
+        .map((x) => ({
+          title: String(x.title || '评分').slice(0, 72),
+          date: Number(x.date) || 0,
+          model: String(x.model || '').slice(0, 32),
+          ms: Number(x.ms) || 0,
+          scores: x.scores.slice(0, data.nodes.length).map(safeScore),
+        }))
     doc.nodes = data.nodes.map((n, i) => {
       if (
         !Number.isInteger(n.parent) ||
@@ -530,6 +563,7 @@ export function readDocument(data) {
             .filter((t) => /^[a-i]\d[a-i]\d$/.test(t))
             .slice(0, 30),
         }
+      if (n.bookmark) item.bookmark = true
       if (Array.isArray(n.arrows))
         item.arrows = n.arrows
           .filter(

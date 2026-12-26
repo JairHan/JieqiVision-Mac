@@ -1,16 +1,34 @@
 <script setup>
 import { capturesAt } from './notation.js'
+import { poolLabel } from './inventory.js'
+import { perspectiveOf } from './records.js'
 import { inject, computed } from 'vue'
 import {
   names,
   side,
   sides,
-  team,
   hidden,
+  team,
   darkCount,
   sumPool,
 } from './position.js'
-const { s, pos, openPool, variant, reviewCapture } = inject('studio')
+const {
+  s,
+  prefs,
+  link,
+  pos: real,
+  activePos,
+  openPool,
+  reviewCapture,
+  variant,
+  mySide,
+} = inject('studio')
+const pos = computed(() =>
+  perspectiveOf(
+    s.editing ? real.value : activePos.value,
+    s.ai === 'off' ? 'full' : s.ai === 'both' ? 'public' : mySide.value,
+  ),
+)
 const dark = computed(() => variant.value === 'jieqi')
 const order = ['R', 'N', 'C', 'B', 'A', 'P']
 const count = (c) =>
@@ -35,6 +53,9 @@ const captured = computed(() => {
         s.ai === 'off' &&
         !s.review &&
         !s.training &&
+        !s.preview &&
+        !link.control.armed.value &&
+        !link.series.state.armed &&
         !s.pending
       rows[side(n.taken)].push({
         id: i,
@@ -63,15 +84,17 @@ const capturedCount = computed(
 )
 const label = (c) =>
   dark.value
-    ? '暗池中候选 ' +
-      names[c] +
-      ' ' +
-      count(c) +
-      ' 枚，翻出权重 ' +
-      Math.round(
-        (100 * count(c)) / Math.max(1, sumPool(pos.value.pool, side(c))),
-      ) +
-      '%'
+    ? sumPool(pos.value.pool, side(c)) !== darkCount(pos.value.cells, side(c))
+      ? '暗池中候选 ' + names[c] + ' ' + count(c) + ' 枚，暗吃身份未明'
+      : '暗池中候选 ' +
+        names[c] +
+        ' ' +
+        count(c) +
+        ' 枚，翻出权重 ' +
+        Math.round(
+          (100 * count(c)) / Math.max(1, sumPool(pos.value.pool, side(c))),
+        ) +
+        '%'
     : names[c] + ' ' + count(c) + ' 枚'
 </script>
 <template>
@@ -82,7 +105,7 @@ const label = (c) =>
         v-if="dark"
         class="textlink"
         @click="openPool"
-        :disabled="s.review || s.training"
+        :disabled="!!s.review || !!s.training || !!s.preview || s.ai !== 'off'"
       >
         <i aria-hidden="true" class="mdi mdi-tune-variant"></i>校正
       </button>
@@ -102,6 +125,20 @@ const label = (c) =>
           ><sub>{{ count(m) }}</sub>
         </div>
       </div>
+    </div>
+    <div class="inventory-detail" v-if="dark">
+      <div v-for="item in poolLabel(pos)" :key="item.color">
+        <b :class="item.color">{{ team(item.color) }}</b
+        >　盘上 {{ item.actual }} 暗　<span>已知暗吃 {{ item.known }}</span
+        >　<span>未知 {{ item.unknown }}</span>
+      </div>
+      <label class="switch" v-if="link.ui.mode"
+        ><input type="checkbox" v-model="prefs.autoPool" /><span></span
+        >自动校正暗子池</label
+      >
+      <p class="good" v-if="link.ui.mode && link.ui.poolMessage">
+        {{ link.ui.poolMessage }}
+      </p>
     </div>
     <p
       v-if="
@@ -146,3 +183,13 @@ const label = (c) =>
     </section>
   </section>
 </template>
+<style scoped>
+.inventory-detail {
+  display: grid;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 9px 0;
+  font-variant-numeric: tabular-nums;
+}
+</style>

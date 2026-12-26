@@ -11,8 +11,12 @@ import Dialogs from './Dialogs.vue'
 import Editor from './Editor.vue'
 import { team, modeTitle, darkCount, notation, side } from './position.js'
 import './studio.css'
+import MacDesk from './MacDesk.vue'
+import { useLayout } from './useLayout.js'
 const api = useStudio()
 provide('studio', api)
+const desk = windows ? null : useLayout(api)
+provide('desk', desk)
 const {
   s,
   prefs,
@@ -68,7 +72,9 @@ const desc = computed(() =>
 )
 const suggestion = computed(() => {
   const m =
-    e.fen === current.value.fen ? e.best || e.pv[0]?.pv[0] : score.value?.move
+    e.fen === current.value.fen
+      ? e.best || e.pv[0]?.pv[0] || e.live[0]?.pv[0]
+      : score.value?.move
   return m ? notation(pos.value, m) : '—'
 })
 const phase = computed(
@@ -112,7 +118,8 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
 <template>
   <div
     class="studio"
-    :class="{ floating: s.compact }"
+    :class="{ floating: s.compact, mac: !windows, contrast: prefs.contrast }"
+    :style="desk?.style"
     lang="zh-CN"
     :data-theme="prefs.theme"
   >
@@ -173,7 +180,9 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             class="dot"
             :class="{ idle: ui.mode && ui.phase !== 'locked' }"
           ></span>
-          <span class="ellipsis">{{
+          <span class="ellipsis" v-if="desk">{{ desk.task }}</span
+          ><b class="good" v-if="desk?.time">{{ desk.time }}</b>
+          <span class="ellipsis" v-else>{{
             ui.mode
               ? link.control.armed.value
                 ? link.control.hint.value
@@ -181,7 +190,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
               : phase
           }}</span>
           <span class="spacer"></span
-          ><span v-if="ui.mode">{{ ui.count }} 枚</span>
+          ><span v-if="ui.mode">{{ desk?.signal || ui.count + ' 枚' }}</span>
         </div>
       </div>
       <div class="float-foot">
@@ -224,9 +233,19 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
               : '自动 · ' + team(link.control.side.value)[0]
           }}
         </button>
-        <button class="small" @click="api.compact">展开</button>
+        <button
+          class="small stop-all"
+          v-if="
+            !windows && (link.control.armed.value || link.series.state.armed)
+          "
+          @click="api.emergency"
+        >
+          急停
+        </button>
+        <button class="small" v-else @click="api.compact">展开</button>
       </div>
     </template>
+    <MacDesk v-else-if="!windows" />
     <template v-else>
       <header class="studio-top">
         <div class="identity">

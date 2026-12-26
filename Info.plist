@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.1.3</string>
+	<string>3.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>13</string>
+	<string>17</string>
 	<key>CSResourcesFileMapped</key>
 	<true/>
 	<key>LSMinimumSystemVersion</key>
@@ -29,7 +29,19 @@
 	<key>LSRequiresCarbon</key>
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>仅在你开启自动走棋或自动续盘后，才会向已选的前台游戏窗口发送对应的点按。</string>
+	<string>仅在你启用走棋或续盘时操作已选窗口。默认定向发送窗口事件，不移动鼠标。</string>
+	<!-- ChessDB 文档公布的公开 HTTP 查询仅允许用户逐次选择，HTTPS 模式始终使用系统证书验证。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>www.chessdb.cn</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

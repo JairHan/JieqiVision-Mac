@@ -173,3 +173,17 @@ test('收到急停后，晚到的续盘回调不能冻结走棋或重启开关',
   assert.equal(f.holds.length, 0)
   assert(!f.series.state.armed && !f.series.state.triggered)
 })
+
+for (const route of ['window', 'mouse', 'ax', 'adb']) {
+  test('续盘按授权路径投递 · ' + route, async (t) => {
+    const f = fixture(t)
+    f.ui.route = route
+    await nextTick()
+    f.series.state.phoneRounds = false
+    await f.series.toggle()
+    const request = f.calls.find((a) => a.op === 'seriesArm')
+    assert(request)
+    assert.equal(request.params.method, route === 'mouse' ? 'mouse' : 'window')
+    assert(f.series.state.armed)
+  })
+}

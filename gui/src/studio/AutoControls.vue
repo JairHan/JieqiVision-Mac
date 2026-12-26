@@ -58,12 +58,22 @@ function changePhone(e) {
     </div>
     <div class="field control-route">
       <span>走棋方式</span>
-      <select v-model="u.route" :disabled="c.armed.value || c.arming.value">
-        <option value="mouse">macOS 鼠标</option>
+      <select
+        v-model="u.route"
+        :disabled="c.armed.value || c.arming.value || r.armed || r.arming"
+      >
+        <option value="window">窗口定向 · 不移动鼠标</option>
+        <option value="mouse">前台鼠标 · 兼容模式</option>
         <option value="ax">系统控件按下</option>
         <option value="adb">安卓 ADB 触控</option>
       </select>
     </div>
+    <p v-if="u.route === 'window'" class="smalltext muted">
+      走棋和续盘只向所选窗口投递，不移动指针。请勿最小化。若客户端不接收定向事件，可关闭两个开关后选择前台鼠标。
+    </p>
+    <p v-else-if="u.route === 'mouse'" class="smalltext muted">
+      使用系统鼠标走棋和续盘，请保持棋盘在前台、无遮挡，走棋时松开鼠标和组合键。
+    </p>
     <template v-if="u.route === 'adb'">
       <p class="muted smalltext">
         仅用于同一台已授权的安卓手机投屏。开启后，落子前会读取手机屏幕校对，随后直接触控手机，不模拟
@@ -105,13 +115,12 @@ function changePhone(e) {
         {{
           r.phoneRounds
             ? '手机和投屏均识别到按钮才会触控。不向 Mac 发点击。'
-            : '续盘默认使用 Mac 鼠标，需鼠标控制权限。'
+            : '续盘使用窗口定向，不移动 Mac 鼠标。'
         }}
       </p>
     </template>
     <p class="muted smalltext" v-else-if="u.route === 'ax'">
-      仅在应用将每个交点公开为可按下的辅助功能控件时可用。微信小游戏等画布优先选
-      macOS 鼠标。
+      仅在应用将每个交点公开为可按下的辅助功能控件时可用。续盘使用窗口定向。
     </p>
     <ControlStatus />
     <p v-if="c.armed.value || r.armed" class="smalltext">

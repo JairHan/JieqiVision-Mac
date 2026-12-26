@@ -611,7 +611,10 @@ function createMoveDataBuffer(
 ): Uint8Array {
   const records: Uint8Array[] = []
 
-  // Add initial comment record if needed
+  // XQF 1.0 的首条记录是棋局说明，即使没有说明文字也需占位，否则读回时会丢掉第一手。
+  if (version === 10) {
+    records.push(new Uint8Array([24, 32, moves.length ? 0xf0 : 0, 0, 0, 0, 0, 0]))
+  }
   const initialComment = '' // Could extract from metadata if needed
   if (initialComment) {
     const commentBytes = stringToBytes(initialComment, 1000)

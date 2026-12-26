@@ -255,6 +255,7 @@ export class Follower {
       variant = 'jieqi',
       time = performance.now(),
       sequence = null,
+      requireNew = false,
       photo = false,
       expected = '',
       preferredTurn = '',
@@ -367,8 +368,9 @@ export class Follower {
     }
     const candidate = this.best || v
     const trusted = !soft && !!this.best
-    // 快速动画在中途可短暂呈现“合法”局面。无独立新帧时，静止确认仅用于展示，点击仍须单独复核。
-    const stable = this.votes >= 2 || (now - this.from >= 170 && !!this.best)
+    // Mac 实时跟随至少要有两个独立采集序号，单帧经过再长时间也不代表第二次确认。
+    const stable =
+      this.votes >= 2 || (!requireNew && now - this.from >= 170 && !!this.best)
     if (!photo && !stable) return this.hold('正在核对下一帧', now)
     const elapsed = now - this.from
     const strongEnough = trusted || (this.votes >= 3 && elapsed >= 330)

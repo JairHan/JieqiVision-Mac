@@ -969,6 +969,19 @@ test('本地局面库只复用同引擎、同搜索限制的完全相同局面',
   assert.equal(hit.move, 'h2e2')
   assert.equal(hit.pv.length, 2)
   assert.equal(hit.pv[0].pv[0], 'h2e2')
+  // 内存和线程改变后不能拿旧设置的缓存代替一次新分析。
+  assert.notEqual(
+    analysisKey(p, 'pika-next', { ...options, resources: [3, 137, {}] }),
+    analysisKey(p, 'pika-next', { ...options, resources: [9, 768, {}] }),
+  )
+  const malformed = {
+    ...entry,
+    pv: [entry.pv[0], { ...entry.pv[1], pv: ['a9a9'] }],
+  }
+  assert.equal(
+    usableAnalysis(malformed, { key, model: 'pika-next', p, pv: 2 }),
+    null,
+  )
   assert.equal(
     usableAnalysis(entry, { key, model: 'pika-next', p, pv: 3 }),
     null,
@@ -1033,6 +1046,7 @@ test('本地局面库结果可直接发布给箭头和自动走棋共用的引�
     assert.equal(engine.ui.phase, 'ready')
     assert.equal(engine.ui.fen, toFen(p))
     assert.equal(engine.ui.best, 'h2e2')
+    assert.equal(engine.ui.delivery, null)
     assert.deepEqual(engine.ui.pv, [line])
     assert(engine.ui.lines.at(-1).includes('本地局面库'))
   } finally {

@@ -68,10 +68,12 @@ class Detector:
         self.chars = session("classifier", 1)
         reader = ct.CDLL(str(VENDOR / "reader.dll"))
         self.inspect = reader.inspect
-        self.read_tray = reader.readTray
-        self.read_tray.restype = None
-        self.read_tray.argtypes = [ct.c_char_p, ct.c_int, ct.c_int, *([ct.c_double]*4),
-                                   np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")]
+        # 旧版 reader.dll 尚无吃子栏导出。升级源码后先保留原棋盘识别，重新编译即可启用补记。
+        self.read_tray = getattr(reader, "readTray", None)
+        if self.read_tray is not None:
+            self.read_tray.restype = None
+            self.read_tray.argtypes = [ct.c_char_p, ct.c_int, ct.c_int, *([ct.c_double]*4),
+                                       np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")]
         doubles = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
         self.inspect.argtypes = [ct.c_char_p, ct.c_int, ct.c_int, doubles,
                                  ct.c_int, doubles, np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")]
@@ -163,7 +165,7 @@ class Detector:
         gx, gy, dx, dy = fit
         start = int(top + gy + 9.7*dy)
         end = min(height, math.ceil(top + gy + 11.25*dy))
-        if solid >= 3 and dx >= 24 and dy >= 24 and 0 <= start < end:
+        if self.read_tray is not None and solid >= 3 and dx >= 24 and dy >= 24 and 0 <= start < end:
             strip = image.crop((0, start, width, end)).convert("RGBA")
             counts = np.zeros(16, np.int32)
             self.read_tray(strip.tobytes(), *strip.size, left+gx, top+gy-start, dx, dy, counts)
