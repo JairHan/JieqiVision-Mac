@@ -38,6 +38,7 @@ def check(host):
                        b.right <= innerWidth + 1 && document.querySelectorAll('.mode-switch button').length === 2
             })()"""), js("document.body.innerText.slice(0,350)")
         assert host.engine.proc is None
+        previous_variant = None
         for model, (variant, _) in PROFILES.items():
             i = int(variant == "xiangqi")
             w.run_js(f"document.querySelectorAll('.mode-switch button')[{i}].click()")
@@ -47,9 +48,12 @@ def check(host):
               el.value = '{model}'
               el.dispatchEvent(new Event('change', {{bubbles:true}}))
             }})()""")
-            # 选模型仅更新偏好。切换棋种会恢复待命，必须显式请求首次分析。
-            if not host.engine.proc:
+            # 每个棋种首次手动开始，之后同棋种切换引擎应自动分析。
+            # 不用进程状态判断，否则可能在新引擎握手时取消已排队的搜索。
+            wait(lambda: js("document.querySelector('.engine-chooser select').value") == model)
+            if variant != previous_variant:
                 w.run_js("window.onStudyAction(5)")
+                previous_variant = variant
             wait(lambda: host.engine.profile and host.engine.profile.model == model and host.moves.best and js("!!document.querySelector('.play-one')"))
             print(model, host.moves.best, host.moves.fen, flush=True)
         w.run_js("""(() => {
