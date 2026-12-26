@@ -353,6 +353,16 @@ export function useStudio() {
     if (evalOf.value) return { ...evalOf.value, previous: false }
     const at = current.value
     if (at.score?.model === e.model) return { ...at.score, previous: false }
+    if (windows) {
+      // 对手回合可能跳过分析。只沿当前变着回溯，不跨棋局或借用其他引擎的分数。
+      let node = at
+      while (node.parent >= 0 && node.move) {
+        node = s.doc.nodes[node.parent]
+        if (node.score?.model === e.model)
+          return { ...node.score, previous: true }
+      }
+      return null
+    }
     if (
       link.ui.mode &&
       at.parent >= 0 &&
